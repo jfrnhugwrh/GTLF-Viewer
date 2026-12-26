@@ -20,11 +20,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure CMake (MSVC x64)
-        run: >
-          cmake -B build -G "Visual Studio 17 2022" -A x64
-          -DCMAKE_BUILD_TYPE=Release
+        shell: pwsh
+        run: |
+          if ($env:CMAKE_GENERATOR -and $env:CMAKE_GENERATOR -notlike "Visual Studio*") {
+            cmake -B build -DCMAKE_BUILD_TYPE=Release
+          } else {
+            cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+          }
 
       - name: Build gltf_viewer, gen_samples, and test_gltf
+        shell: pwsh
         run: cmake --build build --config Release --parallel
 
       - name: Generate sample models and run C tests
