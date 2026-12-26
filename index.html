@@ -1,0 +1,883 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pure C glTF OpenGL Viewer</title>
+  <meta name="description" content="A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, and live model inspection." />
+  <meta property="og:title" content="Pure C glTF OpenGL Viewer" />
+  <meta property="og:description" content="A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, and live model inspection." />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <style>
+    :root {
+      --bg: #0c0e12;
+      --panel: #12151c;
+      --panel-2: #171b24;
+      --border: #232936;
+      --text: #e6ebf5;
+      --muted: #8a94a8;
+      --accent: #38bdf8;
+      --accent-dim: rgba(56, 189, 248, 0.14);
+      --ok: #34d399;
+      --warn: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    .app {
+      display: grid;
+      grid-template-rows: 46px 1fr;
+      grid-template-columns: 272px 1fr 308px;
+      height: 100vh;
+      width: 100vw;
+    }
+    header {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .brand-mark {
+      width: 22px;
+      height: 22px;
+      border: 1px solid var(--accent);
+      background: var(--accent-dim);
+      color: var(--accent);
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .brand-sub {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .tabs {
+      display: flex;
+      height: 100%;
+      gap: 2px;
+    }
+    .tab {
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      padding: 0 14px;
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+      height: 100%;
+      transition: color 0.12s, border-color 0.12s;
+    }
+    .tab:hover { color: var(--text); }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 5px 10px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.12s, background 0.12s, color 0.12s;
+    }
+    .btn:hover { border-color: #3a4459; background: #1d222e; }
+    .btn.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
+    .btn-primary { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
+    .btn-primary:hover { background: rgba(56, 189, 248, 0.22); }
+
+    aside {
+      background: var(--panel);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
+    .left-panel { border-right: 1px solid var(--border); }
+    .right-panel { border-left: 1px solid var(--border); }
+    .section {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .section-title {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin: 0 0 10px 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .drop-zone {
+      border: 1px dashed #313b4f;
+      background: rgba(255,255,255,0.015);
+      padding: 14px 10px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .drop-zone:hover, .drop-zone.drag {
+      border-color: var(--accent);
+      background: var(--accent-dim);
+    }
+    .drop-zone strong { display: block; margin-bottom: 4px; font-weight: 500; }
+    .drop-zone span { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+
+    .model-list, .source-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .list-item {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text);
+      text-align: left;
+      padding: 7px 9px;
+      cursor: pointer;
+      font: inherit;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+    }
+    .list-item:hover { background: var(--panel-2); border-color: var(--border); }
+    .list-item.active { background: var(--accent-dim); border-color: var(--accent); color: var(--text); }
+    .list-item .meta { font-family: var(--mono); font-size: 10px; color: var(--muted); flex-shrink: 0; }
+    .list-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+
+    .btn-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+    }
+    .slider-row {
+      display: grid;
+      grid-template-columns: 58px 1fr 42px;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .slider-row label { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
+    .slider-row .val { font-family: var(--mono); font-size: 11px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+
+    .main-stage {
+      position: relative;
+      background: #090b0f;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #viewport-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: grab;
+      user-select: none;
+      background:
+        radial-gradient(circle at 50% 42%, #141923 0%, #0b0d12 72%);
+    }
+    #viewport-wrap.dragging { cursor: grabbing; }
+    #render-canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      image-rendering: auto;
+      pointer-events: none;
+      display: block;
+    }
+    .hud {
+      position: absolute;
+      left: 14px;
+      bottom: 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      background: rgba(12, 14, 18, 0.8);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      pointer-events: none;
+      display: flex;
+      gap: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .hud b { color: var(--text); font-weight: 500; }
+    .hud-top {
+      position: absolute;
+      left: 14px;
+      top: 12px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+    }
+    .hud-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      background: rgba(12, 14, 18, 0.8);
+      border: 1px solid var(--border);
+      padding: 4px 9px;
+      pointer-events: auto;
+    }
+    .hud-tag span { color: var(--accent); }
+
+    .code-view {
+      display: none;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      background: #0a0c10;
+    }
+    .code-view.open { display: flex; }
+    .code-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .code-pre {
+      margin: 0;
+      padding: 14px 16px;
+      overflow: auto;
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #d4dce8;
+      tab-size: 4;
+      white-space: pre;
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 5px 10px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .kv-grid .k { color: var(--muted); }
+    .kv-grid .v { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+    .tree {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .tree-node {
+      padding: 4px 7px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mat-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      margin-bottom: 5px;
+    }
+    .swatch {
+      width: 18px;
+      height: 18px;
+      border: 1px solid rgba(255,255,255,0.2);
+      flex-shrink: 0;
+    }
+    .mat-meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mat-name { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .build-box {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: #0a0c10;
+      border: 1px solid var(--border);
+      padding: 9px 10px;
+      color: #c8d3e3;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      margin: 0;
+    }
+    .error-banner {
+      display: none;
+      position: absolute;
+      bottom: 48px;
+      left: 14px;
+      right: 14px;
+      background: #2c1318;
+      border: 1px solid #8a2c3a;
+      color: #fca5a5;
+      padding: 8px 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .error-banner.show { display: block; }
+    .help-note {
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.45;
+      margin: 0 0 8px 0;
+    }
+    @media (max-width: 980px) {
+      .app {
+        grid-template-columns: 1fr;
+        grid-template-rows: 46px 52vh auto auto;
+        overflow-y: auto;
+        height: auto;
+        min-height: 100vh;
+      }
+      body { overflow-y: auto; }
+      .left-panel { border-right: 0; border-bottom: 1px solid var(--border); }
+      .right-panel { border-left: 0; border-top: 1px solid var(--border); }
+      .main-stage { order: -1; }
+      header { order: -2; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="brand-mark">C</div>
+        <span>glTF Viewer</span>
+        <span class="brand-sub">C11 · OpenGL 3.3 Core</span>
+      </div>
+      <div class="tabs">
+        <button class="tab active" id="tab-viewport" type="button">Viewport</button>
+        <button class="tab" id="tab-code" type="button">C Source</button>
+        <button class="tab" id="tab-build" type="button">Native OpenGL Build</button>
+      </div>
+      <div class="header-actions">
+        <button class="btn" id="btn-upload-top" type="button">Load .gltf / .glb</button>
+        <button class="btn btn-primary" id="btn-reset" type="button">Reset Camera</button>
+      </div>
+    </header>
+
+    <aside class="left-panel">
+      <div class="section" id="left-models">
+        <div class="section-title"><span>Load 3D Model</span></div>
+        <div class="drop-zone" id="drop-zone">
+          <strong>Drop .gltf or .glb file</strong>
+          <span>or click to browse disk</span>
+          <input type="file" id="file-input" accept=".gltf,.glb" hidden />
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Models</span><span id="model-count">0</span></div>
+        <div class="model-list" id="model-list"></div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Render Mode</span></div>
+        <div class="btn-grid">
+          <button class="btn active" data-mode="pbr" type="button">PBR Shaded</button>
+          <button class="btn" data-mode="wireframe" type="button">Wireframe</button>
+          <button class="btn" data-mode="normals" type="button">Normals</button>
+          <button class="btn" data-mode="flat" type="button">Flat Lit</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Viewport Options</span></div>
+        <div class="btn-grid">
+          <button class="btn active" id="btn-grid" type="button">Grid: On</button>
+          <button class="btn" id="btn-spin" type="button">Auto Orbit</button>
+        </div>
+        <div style="margin-top:10px">
+          <div class="slider-row">
+            <label for="s-yaw">Yaw</label>
+            <input id="s-yaw" type="range" min="-180" max="180" value="35" />
+            <span class="val" id="v-yaw">35°</span>
+          </div>
+          <div class="slider-row">
+            <label for="s-pitch">Pitch</label>
+            <input id="s-pitch" type="range" min="-80" max="80" value="22" />
+            <span class="val" id="v-pitch">22°</span>
+          </div>
+          <div class="slider-row">
+            <label for="s-zoom">Zoom</label>
+            <input id="s-zoom" type="range" min="120" max="500" value="270" />
+            <span class="val" id="v-zoom">2.7x</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>C Source Files</span></div>
+        <div class="source-list" id="source-list"></div>
+      </div>
+    </aside>
+
+    <main class="main-stage">
+      <div id="viewport-wrap">
+        <canvas id="render-canvas" width="760" height="520"></canvas>
+        <div class="hud-top">
+          <div class="hud-tag">Renderer: <span>Pure C11 Software PBR (preview)</span> · Native target: OpenGL 3.3 + GLFW</div>
+          <div class="hud-tag" id="hud-model">No model</div>
+        </div>
+        <div class="error-banner" id="error-banner"></div>
+        <div class="hud">
+          <span>Drag: <b>Orbit</b></span>
+          <span>Wheel: <b>Zoom</b></span>
+          <span>Frame: <b id="hud-time">0 ms</b></span>
+          <span>Tris: <b id="hud-tris">0</b></span>
+          <span>Verts: <b id="hud-verts">0</b></span>
+        </div>
+      </div>
+
+      <div class="code-view" id="code-view">
+        <div class="code-header">
+          <span id="code-filename">src/main.c</span>
+          <a class="btn" id="code-download" href="#" download>Download File</a>
+        </div>
+        <pre class="code-pre" id="code-content"></pre>
+      </div>
+
+      <div class="code-view" id="build-view">
+        <div class="code-header">
+          <span>Native Desktop OpenGL 3.3 Core Build</span>
+          <span>Zero external JSON/GLAD dependencies</span>
+        </div>
+        <div style="padding:18px 20px; overflow:auto; max-width:780px;">
+          <p class="help-note" style="color:var(--text); font-size:13px; margin-bottom:12px;">
+            This project is written purely in <b>C11</b> with zero React, Vue, Next.js, Kotlin, or Swift.
+            Because this cloud preview container has no physical display or GPU/OpenGL headers installed,
+            the live preview renders frames using the companion pure-C software PBR rasterizer
+            (<code>src/software_renderer.c</code>) over the exact same glTF 2.0 / GLB loader (<code>src/gltf.c</code>).
+          </p>
+          <p class="help-note">
+            To open the hardware-accelerated <b>OpenGL 3.3 Core</b> window locally:
+          </p>
+          <div class="section-title" style="margin-top:14px;"><span>Ubuntu / Debian</span></div>
+          <pre class="build-box">sudo apt install build-essential libglfw3-dev libgl1-mesa-dev
+make
+./build/gltf_viewer assets/robot_arm.gltf</pre>
+
+          <div class="section-title" style="margin-top:14px;"><span>macOS (Homebrew)</span></div>
+          <pre class="build-box">brew install glfw
+make
+./build/gltf_viewer assets/torus_knot.glb</pre>
+
+          <div class="section-title" style="margin-top:14px;"><span>Windows (CMake + vcpkg or MinGW)</span></div>
+          <pre class="build-box">cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+./build/Release/gltf_viewer.exe assets/pbr_spheres.glb</pre>
+
+          <div class="section-title" style="margin-top:14px;"><span>OpenGL Window Controls</span></div>
+          <pre class="build-box">Left Mouse Drag   Orbit camera around model
+Right Mouse Drag  Pan camera target
+Scroll Wheel      Zoom in / out
+Drag &amp; Drop       Load any .gltf or .glb file directly into the window
+W                 Toggle wireframe rendering
+N                 Toggle normal visualization
+G                 Toggle reference floor grid
+Space             Toggle turntable auto-rotation
+R                 Reset camera to auto-fit bounds
+Esc               Quit</pre>
+        </div>
+      </div>
+    </main>
+
+    <aside class="right-panel">
+      <div class="section">
+        <div class="section-title"><span>Scene Telemetry</span><span id="info-format">—</span></div>
+        <div class="kv-grid" id="info-stats">
+          <span class="k">Generator</span><span class="v">—</span>
+          <span class="k">Version</span><span class="v">—</span>
+          <span class="k">Nodes</span><span class="v">0</span>
+          <span class="k">Meshes</span><span class="v">0</span>
+          <span class="k">Primitives</span><span class="v">0</span>
+          <span class="k">Materials</span><span class="v">0</span>
+          <span class="k">Vertices</span><span class="v">0</span>
+          <span class="k">Triangles</span><span class="v">0</span>
+          <span class="k">Radius</span><span class="v">0.00</span>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Materials (PBR)</span></div>
+        <div id="info-materials"><span class="help-note">No materials</span></div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Node Hierarchy</span></div>
+        <div class="tree" id="info-nodes"></div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Run Native OpenGL</span></div>
+        <pre class="build-box">make
+./build/gltf_viewer assets/robot_arm.gltf</pre>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    (function () {
+      const state = {
+        model: '',
+        yaw: 35,
+        pitch: 22,
+        zoom: 2.7,
+        mode: 'pbr',
+        grid: 1,
+        spin: false,
+        activeTab: 'viewport',
+        activeSource: 'src/main.c',
+        rendering: false,
+        queued: false,
+      };
+
+      const canvas = document.getElementById('render-canvas');
+      const ctx = canvas.getContext('2d');
+      const wrap = document.getElementById('viewport-wrap');
+      const errBanner = document.getElementById('error-banner');
+      const hudTime = document.getElementById('hud-time');
+      const hudTris = document.getElementById('hud-tris');
+      const hudVerts = document.getElementById('hud-verts');
+      const hudModel = document.getElementById('hud-model');
+
+      const sYaw = document.getElementById('s-yaw');
+      const sPitch = document.getElementById('s-pitch');
+      const sZoom = document.getElementById('s-zoom');
+      const vYaw = document.getElementById('v-yaw');
+      const vPitch = document.getElementById('v-pitch');
+      const vZoom = document.getElementById('v-zoom');
+
+      function showError(msg) {
+        if (!msg) { errBanner.classList.remove('show'); return; }
+        errBanner.textContent = msg;
+        errBanner.classList.add('show');
+      }
+
+      function syncSliders() {
+        sYaw.value = Math.round(state.yaw);
+        sPitch.value = Math.round(state.pitch);
+        sZoom.value = Math.round(state.zoom * 100);
+        vYaw.textContent = Math.round(state.yaw) + '°';
+        vPitch.textContent = Math.round(state.pitch) + '°';
+        vZoom.textContent = state.zoom.toFixed(1) + 'x';
+      }
+
+      function switchTab(tab) {
+        state.activeTab = tab;
+        document.getElementById('tab-viewport').classList.toggle('active', tab === 'viewport');
+        document.getElementById('tab-code').classList.toggle('active', tab === 'code');
+        document.getElementById('tab-build').classList.toggle('active', tab === 'build');
+        wrap.style.display = tab === 'viewport' ? 'flex' : 'none';
+        document.getElementById('code-view').classList.toggle('open', tab === 'code');
+        document.getElementById('build-view').classList.toggle('open', tab === 'build');
+        if (tab === 'code') loadSource(state.activeSource);
+      }
+
+      async function requestRender() {
+        if (!state.model) return;
+        if (state.rendering) { state.queued = true; return; }
+        state.rendering = true;
+        const w = 720;
+        const h = 480;
+        const url = `/api/render?model=${encodeURIComponent(state.model)}&yaw=${state.yaw.toFixed(2)}&pitch=${state.pitch.toFixed(2)}&zoom=${state.zoom.toFixed(3)}&mode=${state.mode}&grid=${state.grid}&w=${w}&h=${h}`;
+        const t0 = performance.now();
+        try {
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(await res.text());
+          const blob = await res.blob();
+          const bmp = await createImageBitmap(blob);
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+          }
+          ctx.drawImage(bmp, 0, 0);
+          if (bmp.close) bmp.close();
+          hudTime.textContent = Math.round(performance.now() - t0) + ' ms';
+          showError('');
+        } catch (e) {
+          showError('Render failed: ' + (e.message || e));
+        } finally {
+          state.rendering = false;
+          if (state.queued) {
+            state.queued = false;
+            requestRender();
+          }
+        }
+      }
+
+      async function loadInfo() {
+        if (!state.model) return;
+        try {
+          const res = await fetch(`/api/info?model=${encodeURIComponent(state.model)}`);
+          if (!res.ok) throw new Error(await res.text());
+          const d = await res.json();
+          hudModel.textContent = state.model;
+          hudTris.textContent = d.triangles.toLocaleString();
+          hudVerts.textContent = d.vertices.toLocaleString();
+          document.getElementById('info-format').textContent = d.format || 'glTF 2.0';
+          document.getElementById('info-stats').innerHTML = `
+            <span class="k">Generator</span><span class="v">${escapeHtml(d.generator || '—')}</span>
+            <span class="k">Version</span><span class="v">${escapeHtml(d.version || '2.0')}</span>
+            <span class="k">Nodes</span><span class="v">${d.nodes.length}</span>
+            <span class="k">Meshes</span><span class="v">${d.meshCount}</span>
+            <span class="k">Primitives</span><span class="v">${d.primitiveCount}</span>
+            <span class="k">Materials</span><span class="v">${d.materials.length}</span>
+            <span class="k">Vertices</span><span class="v">${d.vertices.toLocaleString()}</span>
+            <span class="k">Triangles</span><span class="v">${d.triangles.toLocaleString()}</span>
+            <span class="k">Bounds R</span><span class="v">${Number(d.radius).toFixed(2)}</span>
+          `;
+          const matEl = document.getElementById('info-materials');
+          if (!d.materials.length) {
+            matEl.innerHTML = '<span class="help-note">Default PBR material</span>';
+          } else {
+            matEl.innerHTML = d.materials.map((m) => {
+              const r = Math.round(m.color[0] * 255);
+              const g = Math.round(m.color[1] * 255);
+              const b = Math.round(m.color[2] * 255);
+              return `<div class="mat-row">
+                <div class="swatch" style="background:rgb(${r},${g},${b})"></div>
+                <div style="min-width:0">
+                  <div class="mat-name">${escapeHtml(m.name)}</div>
+                  <div class="mat-meta">metal ${m.metallic.toFixed(2)} · rough ${m.roughness.toFixed(2)}</div>
+                </div>
+              </div>`;
+            }).join('');
+          }
+          const nodeEl = document.getElementById('info-nodes');
+          nodeEl.innerHTML = d.nodes.map((n) => {
+            const pad = n.depth * 10;
+            return `<div class="tree-node" style="margin-left:${pad}px">
+              <span>${escapeHtml(n.name)}</span>
+              <span style="color:var(--muted)">${n.mesh >= 0 ? 'mesh #' + n.mesh : 'group'}</span>
+            </div>`;
+          }).join('');
+        } catch (e) {
+          showError('Failed to inspect model: ' + (e.message || e));
+        }
+      }
+
+      async function loadModels(selectName) {
+        const res = await fetch('/api/models');
+        const list = await res.json();
+        document.getElementById('model-count').textContent = String(list.length);
+        const container = document.getElementById('model-list');
+        if (selectName) state.model = selectName;
+        else if (!state.model && list.length) state.model = list[0].name;
+        container.innerHTML = '';
+        list.forEach((m) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'list-item' + (m.name === state.model ? ' active' : '');
+          btn.innerHTML = `<span class="name">${escapeHtml(m.name)}</span><span class="meta">${(m.size / 1024).toFixed(1)} KB</span>`;
+          btn.onclick = () => {
+            state.model = m.name;
+            loadModels(m.name);
+            loadInfo();
+            requestRender();
+            if (state.activeTab !== 'viewport') switchTab('viewport');
+          };
+          container.appendChild(btn);
+        });
+      }
+
+      async function loadSources() {
+        const res = await fetch('/api/sources');
+        const files = await res.json();
+        const container = document.getElementById('source-list');
+        container.innerHTML = '';
+        files.forEach((f) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'list-item' + (f === state.activeSource ? ' active' : '');
+          btn.innerHTML = `<span class="name">${escapeHtml(f)}</span>`;
+          btn.onclick = () => {
+            state.activeSource = f;
+            Array.from(container.children).forEach((el) => el.classList.remove('active'));
+            btn.classList.add('active');
+            switchTab('code');
+          };
+          container.appendChild(btn);
+        });
+      }
+
+      async function loadSource(file) {
+        state.activeSource = file;
+        document.getElementById('code-filename').textContent = file;
+        const dl = document.getElementById('code-download');
+        dl.href = `/api/source?file=${encodeURIComponent(file)}`;
+        dl.download = file.split('/').pop();
+        const res = await fetch(`/api/source?file=${encodeURIComponent(file)}`);
+        document.getElementById('code-content').textContent = await res.text();
+      }
+
+      async function uploadFile(file) {
+        if (!file) return;
+        const ext = file.name.toLowerCase().endsWith('.glb') ? '.glb' : '.gltf';
+        if (!file.name.toLowerCase().endsWith('.gltf') && !file.name.toLowerCase().endsWith('.glb')) {
+          showError('Please choose a .gltf or .glb file.');
+          return;
+        }
+        try {
+          const buf = await file.arrayBuffer();
+          const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: buf,
+          });
+          if (!res.ok) throw new Error(await res.text());
+          const d = await res.json();
+          await loadModels(d.name);
+          await loadInfo();
+          switchTab('viewport');
+          requestRender();
+        } catch (e) {
+          showError('Upload failed (' + ext + '): ' + (e.message || e));
+        }
+      }
+
+      function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      }
+
+      // Tabs
+      document.getElementById('tab-viewport').onclick = () => switchTab('viewport');
+      document.getElementById('tab-code').onclick = () => switchTab('code');
+      document.getElementById('tab-build').onclick = () => switchTab('build');
+
+      // Modes
+      document.querySelectorAll('[data-mode]').forEach((btn) => {
+        btn.onclick = () => {
+          state.mode = btn.dataset.mode;
+          document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+          requestRender();
+        };
+      });
+
+      // Options
+      document.getElementById('btn-grid').onclick = function () {
+        state.grid = state.grid ? 0 : 1;
+        this.classList.toggle('active', !!state.grid);
+        this.textContent = 'Grid: ' + (state.grid ? 'On' : 'Off');
+        requestRender();
+      };
+      document.getElementById('btn-spin').onclick = function () {
+        state.spin = !state.spin;
+        this.classList.toggle('active', state.spin);
+      };
+      document.getElementById('btn-reset').onclick = () => {
+        state.yaw = 35; state.pitch = 22; state.zoom = 2.7;
+        syncSliders();
+        requestRender();
+      };
+
+      sYaw.oninput = () => { state.yaw = Number(sYaw.value); syncSliders(); requestRender(); };
+      sPitch.oninput = () => { state.pitch = Number(sPitch.value); syncSliders(); requestRender(); };
+      sZoom.oninput = () => { state.zoom = Number(sZoom.value) / 100; syncSliders(); requestRender(); };
+
+      // Pointer orbit
+      let dragging = false, lx = 0, ly = 0;
+      wrap.addEventListener('pointerdown', (e) => {
+        dragging = true; lx = e.clientX; ly = e.clientY;
+        wrap.classList.add('dragging');
+        wrap.setPointerCapture(e.pointerId);
+      });
+      wrap.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - lx, dy = e.clientY - ly;
+        lx = e.clientX; ly = e.clientY;
+        state.yaw += dx * 0.65;
+        if (state.yaw > 180) state.yaw -= 360;
+        if (state.yaw < -180) state.yaw += 360;
+        state.pitch = Math.max(-80, Math.min(80, state.pitch + dy * 0.55));
+        syncSliders();
+        requestRender();
+      });
+      wrap.addEventListener('pointerup', () => { dragging = false; wrap.classList.remove('dragging'); });
+      wrap.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        state.zoom = Math.max(1.2, Math.min(5.0, state.zoom + e.deltaY * 0.002));
+        syncSliders();
+        requestRender();
+      }, { passive: false });
+
+      // Upload & drag-drop
+      const fileInput = document.getElementById('file-input');
+      const dropZone = document.getElementById('drop-zone');
+      dropZone.onclick = () => fileInput.click();
+      document.getElementById('btn-upload-top').onclick = () => fileInput.click();
+      fileInput.onchange = () => uploadFile(fileInput.files[0]);
+      dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag'); });
+      dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
+      dropZone.addEventListener('drop', (e) => {
+        e.preventDefault(); dropZone.classList.remove('drag');
+        if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
+      });
+
+      setInterval(() => {
+        if (!state.spin || dragging || state.activeTab !== 'viewport') return;
+        state.yaw += 1.6;
+        if (state.yaw > 180) state.yaw -= 360;
+        syncSliders();
+        requestRender();
+      }, 60);
+
+      (async function init() {
+        syncSliders();
+        await loadSources();
+        await loadModels();
+        await loadInfo();
+        await requestRender();
+      })();
+    })();
+  </script>
+</body>
+</html>

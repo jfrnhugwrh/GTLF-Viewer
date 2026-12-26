@@ -1,0 +1,6 @@
+{
+  "name": "Pure C glTF OpenGL Viewer",
+  "description": "A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, and live model inspection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
