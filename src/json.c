@@ -323,6 +323,14 @@ JsonValue *json_parse(const char *src, size_t len, char *err_buf, size_t err_cap
         if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "empty JSON input");
         return NULL;
     }
+    /* Strip UTF-8 BOM if present (common in Windows/exported scene.gltf files) */
+    if (len >= 3 &&
+        (unsigned char)src[0] == 0xEF &&
+        (unsigned char)src[1] == 0xBB &&
+        (unsigned char)src[2] == 0xBF) {
+        src += 3;
+        len -= 3;
+    }
     JsonParser p = {src, len, 0, 0, err_buf, err_cap};
     JsonValue *root = parse_value(&p);
     if (!root) return NULL;

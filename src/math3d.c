@@ -161,3 +161,51 @@ Vec3 mat4_transform_dir(Mat4 m, Vec3 d) {
     r.z = m.m[2] * d.x + m.m[6] * d.y + m.m[10] * d.z;
     return r;
 }
+
+Mat4 mat4_rotate_x(float rad) {
+    Mat4 r = mat4_identity();
+    float c = cosf(rad), s = sinf(rad);
+    r.m[5] = c;  r.m[9]  = -s;
+    r.m[6] = s;  r.m[10] =  c;
+    return r;
+}
+
+Mat4 mat4_rotate_y(float rad) {
+    Mat4 r = mat4_identity();
+    float c = cosf(rad), s = sinf(rad);
+    r.m[0] =  c; r.m[8]  = s;
+    r.m[2] = -s; r.m[10] = c;
+    return r;
+}
+
+Mat4 mat4_rotate_z(float rad) {
+    Mat4 r = mat4_identity();
+    float c = cosf(rad), s = sinf(rad);
+    r.m[0] = c; r.m[4] = -s;
+    r.m[1] = s; r.m[5] =  c;
+    return r;
+}
+
+ModelTransform model_transform_identity(void) {
+    ModelTransform xf;
+    xf.position = vec3_make(0.0f, 0.0f, 0.0f);
+    xf.rotation = vec3_make(0.0f, 0.0f, 0.0f);
+    xf.scale = vec3_make(1.0f, 1.0f, 1.0f);
+    return xf;
+}
+
+Mat4 mat4_from_model_transform(ModelTransform xf, Vec3 pivot) {
+    float deg2rad = (float)(M_PI / 180.0);
+    Mat4 rx = mat4_rotate_x(xf.rotation.x * deg2rad);
+    Mat4 ry = mat4_rotate_y(xf.rotation.y * deg2rad);
+    Mat4 rz = mat4_rotate_z(xf.rotation.z * deg2rad);
+    Vec3 sc = vec3_make(
+        fabsf(xf.scale.x) < 0.01f ? 0.01f : xf.scale.x,
+        fabsf(xf.scale.y) < 0.01f ? 0.01f : xf.scale.y,
+        fabsf(xf.scale.z) < 0.01f ? 0.01f : xf.scale.z
+    );
+    Mat4 rot = mat4_mul(rz, mat4_mul(ry, rx));
+    Mat4 t_to_origin = mat4_translate(vec3_scale(pivot, -1.0f));
+    Mat4 t_back = mat4_translate(vec3_add(pivot, xf.position));
+    return mat4_mul(t_back, mat4_mul(rot, mat4_mul(mat4_scale(sc), t_to_origin)));
+}

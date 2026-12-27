@@ -22,6 +22,14 @@ if(NOT glfw3_FOUND)
     FetchContent_MakeAvailable(glfw)
 endif()
 
+add_library(stb_image_lib STATIC src/stb_image_impl.c)
+target_include_directories(stb_image_lib PUBLIC src)
+if(MSVC)
+    target_compile_options(stb_image_lib PRIVATE /w /std:c11)
+else()
+    target_compile_options(stb_image_lib PRIVATE -w)
+endif()
+
 add_executable(gltf_viewer
     src/main.c
     src/math3d.c
@@ -34,7 +42,7 @@ add_executable(gltf_viewer
 )
 
 target_include_directories(gltf_viewer PRIVATE src)
-target_link_libraries(gltf_viewer PRIVATE glfw OpenGL::GL)
+target_link_libraries(gltf_viewer PRIVATE stb_image_lib glfw OpenGL::GL)
 
 if(WIN32)
     target_link_libraries(gltf_viewer PRIVATE gdi32 user32 shell32)
@@ -77,6 +85,7 @@ add_executable(test_gltf
     src/camera.c
 )
 target_include_directories(test_gltf PRIVATE src)
+target_link_libraries(test_gltf PRIVATE stb_image_lib)
 if(MSVC)
     target_compile_definitions(test_gltf PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_options(test_gltf PRIVATE /W4 /std:c11)

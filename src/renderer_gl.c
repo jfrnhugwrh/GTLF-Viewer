@@ -1,5 +1,6 @@
 #include "renderer_gl.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,11 +16,13 @@ static const char *PBR_VERT_SRC =
     "uniform mat4 uViewProj;\n"
     "out vec3 vWorldPos;\n"
     "out vec3 vNormal;\n"
+    "out vec2 vUV;\n"
     "out vec4 vColor;\n"
     "void main() {\n"
     "    vec4 wp = uModel * vec4(aPos, 1.0);\n"
     "    vWorldPos = wp.xyz;\n"
     "    vNormal = normalize(mat3(uNormalMat) * aNormal);\n"
+    "    vUV = aUV;\n"
     "    vColor = aColor;\n"
     "    gl_Position = uViewProj * wp;\n"
     "}\n";
@@ -28,6 +31,7 @@ static const char *PBR_FRAG_SRC =
     "#version 330 core\n"
     "in vec3 vWorldPos;\n"
     "in vec3 vNormal;\n"
+    "in vec2 vUV;\n"
     "in vec4 vColor;\n"
     "out vec4 FragColor;\n"
     "uniform vec3 uCamPos;\n"
@@ -35,7 +39,17 @@ static const char *PBR_FRAG_SRC =
     "uniform vec3 uEmissive;\n"
     "uniform float uMetallic;\n"
     "uniform float uRoughness;\n"
-    "uniform int uMode;\n" /* 0 = PBR, 1 = wireframe, 2 = normals */
+    "uniform int uAlphaMask;\n"
+    "uniform float uAlphaCutoff;\n"
+    "uniform vec2 uUvOffset;\n"
+    "uniform vec2 uUvScale;\n"
+    "uniform int uHasBaseColorTex;\n"
+    "uniform sampler2D uBaseColorTex;\n"
+    "uniform int uHasMRTex;\n"
+    "uniform sampler2D uMRTex;\n"
+    "uniform int uHasEmissiveTex;\n"
+    "uniform sampler2D uEmissiveTex;\n"
+    "uniform int uMode;\n"
     "const float PI = 3.14159265359;\n"
     "float distGGX(vec3 N, vec3 H, float r) {\n"
     "    float a = r * r; float a2 = a * a;\n"
@@ -59,23 +73,38 @@ static const char *PBR_FRAG_SRC =
     "    return (kD * albedo / PI + spec) * rad * NdotL;\n"
     "}\n"
     "void main() {\n"
+    "    vec2 uv = vUV * uUvScale + uUvOffset;\n"
+    "    vec4 texCol = vec4(1.0);\n"
+    "    if (uHasBaseColorTex != 0) {\n"
+    "        texCol = texture(uBaseColorTex, uv);\n"
+    "        if (uAlphaMask != 0 && texCol.a < uAlphaCutoff) discard;\n"
+    "        texCol.rgb = pow(texCol.rgb, vec3(2.2));\n"
+    "    }\n"
     "    vec3 N = normalize(vNormal);\n"
     "    if (!gl_FrontFacing) N = -N;\n"
     "    if (uMode == 2) { FragColor = vec4(N * 0.5 + 0.5, 1.0); return; }\n"
     "    if (uMode == 1) { FragColor = vec4(0.22, 0.74, 0.97, 1.0); return; }\n"
     "    vec3 V = normalize(uCamPos - vWorldPos);\n"
-    "    vec3 albedo = uBaseColor.rgb * vColor.rgb;\n"
+    "    vec3 albedo = uBaseColor.rgb * texCol.rgb * vColor.rgb;\n"
     "    float metal = clamp(uMetallic, 0.0, 1.0);\n"
     "    float rough = clamp(uRoughness, 0.04, 1.0);\n"
+    "    if (uHasMRTex != 0) {\n"
+    "        vec4 mr = texture(uMRTex, uv);\n"
+    "        rough = clamp(rough * mr.g, 0.04, 1.0);\n"
+    "        metal = clamp(metal * mr.b, 0.0, 1.0);\n"
+    "    }\n"
+    "    vec3 em = uEmissive;\n"
+    "    if (uHasEmissiveTex != 0) {\n"
+    "        em *= pow(texture(uEmissiveTex, uv).rgb, vec3(2.2));\n"
+    "    }\n"
     "    vec3 F0 = mix(vec3(0.04), albedo, metal);\n"
     "    vec3 color = vec3(0.0);\n"
     "    color += shadeDir(N, V, normalize(vec3(0.65, 0.85, 0.55)), vec3(3.1, 2.95, 2.75), albedo, metal, rough, F0);\n"
     "    color += shadeDir(N, V, normalize(vec3(-0.7, 0.35, -0.4)), vec3(0.85, 1.05, 1.35), albedo, metal, rough, F0);\n"
     "    color += shadeDir(N, V, normalize(vec3(0.1, 0.3, -0.9)), vec3(0.95, 1.05, 1.2), albedo, metal, rough, F0);\n"
     "    float hemi = N.y * 0.5 + 0.5;\n"
-    "    vec3 ambient = mix(vec3(0.07, 0.08, 0.11), vec3(0.22, 0.26, 0.34), hemi) * albedo * (1.0 - metal * 0.45);\n"
-    "    color += ambient + uEmissive;\n"
-    "    /* ACES filmic tone map + gamma */\n"
+    "    vec3 ambient = mix(vec3(0.09, 0.10, 0.13), vec3(0.26, 0.30, 0.38), hemi) * albedo * (1.0 - metal * 0.45);\n"
+    "    color += ambient + em;\n"
     "    color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);\n"
     "    color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));\n"
     "    FragColor = vec4(color, 1.0);\n"
@@ -142,6 +171,12 @@ static GLuint build_program(const char *vs, const char *fs) {
     return p;
 }
 
+static GLint gl_wrap_from_gltf(int wrap) {
+    if (wrap == 33071) return GL_CLAMP_TO_EDGE;
+    if (wrap == 33648) return GL_MIRRORED_REPEAT;
+    return GL_REPEAT;
+}
+
 static void clear_uploaded_scene(GlRenderer *r) {
     for (size_t i = 0; i < r->mesh_count; ++i) {
         glDeleteVertexArrays(1, &r->meshes[i].vao);
@@ -151,20 +186,133 @@ static void clear_uploaded_scene(GlRenderer *r) {
     free(r->meshes);
     r->meshes = NULL;
     r->mesh_count = 0;
+
+    if (r->textures && r->texture_count > 0) {
+        for (size_t i = 0; i < r->texture_count; ++i) {
+            if (r->textures[i]) glDeleteTextures(1, &r->textures[i]);
+        }
+    }
+    free(r->textures);
+    r->textures = NULL;
+    r->texture_count = 0;
+
     free(r->materials);
     r->materials = NULL;
     r->material_count = 0;
 }
 
+static void push_line(float **buf, size_t *cnt, size_t *cap, Vec3 a, Vec3 b, float r, float g, float bl) {
+    if (*cnt + 2 > *cap) {
+        *cap = *cap ? *cap * 2 : 512;
+        *buf = (float *)realloc(*buf, (*cap) * 6 * sizeof(float));
+    }
+    float *p = (*buf) + (*cnt) * 6;
+    p[0] = a.x; p[1] = a.y; p[2] = a.z; p[3] = r; p[4] = g; p[5] = bl;
+    p[6] = b.x; p[7] = b.y; p[8] = b.z; p[9] = r; p[10] = g; p[11] = bl;
+    *cnt += 2;
+}
+
+static void draw_gizmo_gl(const GlRenderer *r, Mat4 vp) {
+    if (r->gizmo_mode == GIZMO_NONE) return;
+    Vec3 origin = vec3_add(r->scene_center, r->transform.position);
+    float s = r->scene_radius * 0.92f;
+    if (s < 0.4f) s = 0.4f;
+
+    float *verts = NULL;
+    size_t vcnt = 0, vcap = 0;
+
+    const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const float cols[3][3] = {
+        {0.96f, 0.25f, 0.37f},
+        {0.20f, 0.83f, 0.60f},
+        {0.23f, 0.51f, 0.96f}
+    };
+
+    if (r->gizmo_mode == GIZMO_MOVE || r->gizmo_mode == GIZMO_SCALE) {
+        for (int a = 0; a < 3; ++a) {
+            int hi = ((int)r->active_axis == a + 1);
+            float cr = hi ? 0.98f : cols[a][0];
+            float cg = hi ? 0.80f : cols[a][1];
+            float cb = hi ? 0.08f : cols[a][2];
+            Vec3 tip = vec3_add(origin, vec3_scale(axes[a], s));
+            push_line(&verts, &vcnt, &vcap, origin, tip, cr, cg, cb);
+
+            Vec3 p1 = (a == 0) ? vec3_make(0, 1, 0) : vec3_make(1, 0, 0);
+            Vec3 p2 = (a == 2) ? vec3_make(0, 1, 0) : vec3_make(0, 0, 1);
+            float h = s * 0.09f;
+            if (r->gizmo_mode == GIZMO_MOVE) {
+                Vec3 base = vec3_add(origin, vec3_scale(axes[a], s * 0.82f));
+                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p1, h)), cr, cg, cb);
+                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p1, -h)), cr, cg, cb);
+                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p2, h)), cr, cg, cb);
+                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p2, -h)), cr, cg, cb);
+            } else {
+                float e = s * 0.07f;
+                for (int sx = -1; sx <= 1; sx += 2) {
+                    for (int sy = -1; sy <= 1; sy += 2) {
+                        Vec3 off1 = vec3_add(vec3_scale(p1, sx * e), vec3_scale(p2, sy * e));
+                        push_line(&verts, &vcnt, &vcap,
+                                  vec3_add(tip, vec3_add(off1, vec3_scale(axes[a], -e))),
+                                  vec3_add(tip, vec3_add(off1, vec3_scale(axes[a], e))),
+                                  cr, cg, cb);
+                    }
+                }
+            }
+        }
+    } else if (r->gizmo_mode == GIZMO_ROTATE) {
+        const int segs = 64;
+        float rr = s * 0.88f;
+        for (int a = 0; a < 3; ++a) {
+            int hi = ((int)r->active_axis == a + 1);
+            float cr = hi ? 0.98f : cols[a][0];
+            float cg = hi ? 0.80f : cols[a][1];
+            float cb = hi ? 0.08f : cols[a][2];
+            Vec3 u = (a == 0) ? vec3_make(0, 1, 0) : vec3_make(1, 0, 0);
+            Vec3 v = (a == 2) ? vec3_make(0, 1, 0) : vec3_make(0, 0, 1);
+            for (int i = 0; i < segs; ++i) {
+                float t0 = (float)i / (float)segs * 2.0f * (float)M_PI;
+                float t1 = (float)(i + 1) / (float)segs * 2.0f * (float)M_PI;
+                Vec3 p0 = vec3_add(origin, vec3_add(vec3_scale(u, cosf(t0) * rr), vec3_scale(v, sinf(t0) * rr)));
+                Vec3 p1 = vec3_add(origin, vec3_add(vec3_scale(u, cosf(t1) * rr), vec3_scale(v, sinf(t1) * rr)));
+                push_line(&verts, &vcnt, &vcap, p0, p1, cr, cg, cb);
+            }
+        }
+    }
+
+    if (vcnt > 0) {
+        glDisable(GL_DEPTH_TEST);
+        glLineWidth(2.5f);
+        glUseProgram(r->line_program);
+        glUniformMatrix4fv(glGetUniformLocation(r->line_program, "uViewProj"), 1, GL_FALSE, vp.m);
+        glBindVertexArray(r->gizmo_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, r->gizmo_vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(vcnt * 6 * sizeof(float)), verts, GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+        glDrawArrays(GL_LINES, 0, (GLsizei)vcnt);
+        glBindVertexArray(0);
+        glLineWidth(1.0f);
+        glEnable(GL_DEPTH_TEST);
+    }
+    free(verts);
+}
+
 int renderer_gl_init(GlRenderer *r) {
     memset(r, 0, sizeof(*r));
     r->show_grid = 1;
+    r->transform = model_transform_identity();
+    r->gizmo_mode = GIZMO_MOVE;
+    r->scene_radius = 1.0f;
 
     r->pbr_program = build_program(PBR_VERT_SRC, PBR_FRAG_SRC);
     r->line_program = build_program(LINE_VERT_SRC, LINE_FRAG_SRC);
     if (!r->pbr_program || !r->line_program) return -1;
 
-    /* Build reference floor grid (-10..10) */
+    glGenVertexArrays(1, &r->gizmo_vao);
+    glGenBuffers(1, &r->gizmo_vbo);
+
     const int half = 10;
     const int line_count = (half * 2 + 1) * 2;
     const int vert_count = line_count * 2;
@@ -175,12 +323,10 @@ int renderer_gl_init(GlRenderer *r) {
         float c = (i == 0) ? 0.35f : 0.16f;
         float r_col = (i == 0) ? 0.55f : c;
         float b_col = (i == 0) ? 0.65f : c;
-        /* Z line */
         gv[idx++] = (float)i; gv[idx++] = 0.0f; gv[idx++] = -(float)half;
         gv[idx++] = c; gv[idx++] = c; gv[idx++] = b_col;
         gv[idx++] = (float)i; gv[idx++] = 0.0f; gv[idx++] =  (float)half;
         gv[idx++] = c; gv[idx++] = c; gv[idx++] = b_col;
-        /* X line */
         gv[idx++] = -(float)half; gv[idx++] = 0.0f; gv[idx++] = (float)i;
         gv[idx++] = r_col; gv[idx++] = c; gv[idx++] = c;
         gv[idx++] =  (float)half; gv[idx++] = 0.0f; gv[idx++] = (float)i;
@@ -209,6 +355,33 @@ int renderer_gl_upload_scene(GlRenderer *r, const GltfScene *scene) {
     clear_uploaded_scene(r);
     if (!scene || scene->total_primitives == 0) return -1;
 
+    r->scene_center = scene->center;
+    r->scene_radius = scene->radius;
+    r->transform = model_transform_identity();
+
+    /* Upload embedded/external glTF textures to GPU */
+    if (scene->texture_count > 0) {
+        r->texture_count = scene->texture_count;
+        r->textures = (GLuint *)calloc(r->texture_count, sizeof(GLuint));
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (size_t i = 0; i < scene->texture_count; ++i) {
+            const GltfTexture *tex = &scene->textures[i];
+            if (!tex->rgba || tex->width <= 0 || tex->height <= 0) continue;
+            GLuint id = 0;
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex->width, tex->height, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, tex->rgba);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl_wrap_from_gltf(tex->wrap_s));
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl_wrap_from_gltf(tex->wrap_t));
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            r->textures[i] = id;
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
     if (scene->material_count > 0) {
         r->material_count = scene->material_count;
         r->materials = (GltfMaterial *)malloc(r->material_count * sizeof(GltfMaterial));
@@ -223,7 +396,6 @@ int renderer_gl_upload_scene(GlRenderer *r, const GltfScene *scene) {
         const GltfNode *node = &scene->nodes[ni];
         if (node->mesh_index < 0 || (size_t)node->mesh_index >= scene->mesh_count) continue;
         const GltfMesh *mesh = &scene->meshes[node->mesh_index];
-        Mat4 norm_mat = mat4_normal_matrix(node->world_matrix);
 
         for (size_t pi = 0; pi < mesh->primitive_count; ++pi) {
             const GltfPrimitive *prim = &mesh->primitives[pi];
@@ -231,7 +403,6 @@ int renderer_gl_upload_scene(GlRenderer *r, const GltfScene *scene) {
 
             GlDrawMesh *dm = &r->meshes[out_i++];
             dm->world_matrix = node->world_matrix;
-            dm->normal_matrix = norm_mat;
             dm->material_index = prim->material_index;
             dm->index_count = (GLsizei)prim->index_count;
 
@@ -272,6 +443,7 @@ void renderer_gl_draw(const GlRenderer *r, const OrbitCamera *cam, int width, in
     Mat4 proj = camera_proj_matrix(cam, (float)width / (float)height);
     Mat4 vp = mat4_mul(proj, view);
     Vec3 eye = camera_eye(cam);
+    Mat4 model_xf = mat4_from_model_transform(r->transform, r->scene_center);
 
     if (r->show_grid) {
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -286,6 +458,9 @@ void renderer_gl_draw(const GlRenderer *r, const OrbitCamera *cam, int width, in
     glUniform3f(glGetUniformLocation(r->pbr_program, "uCamPos"), eye.x, eye.y, eye.z);
     int mode = r->show_normals ? 2 : (r->wireframe ? 1 : 0);
     glUniform1i(glGetUniformLocation(r->pbr_program, "uMode"), mode);
+    glUniform1i(glGetUniformLocation(r->pbr_program, "uBaseColorTex"), 0);
+    glUniform1i(glGetUniformLocation(r->pbr_program, "uMRTex"), 1);
+    glUniform1i(glGetUniformLocation(r->pbr_program, "uEmissiveTex"), 2);
 
     glPolygonMode(GL_FRONT_AND_BACK, r->wireframe ? GL_LINE : GL_FILL);
 
@@ -295,13 +470,26 @@ void renderer_gl_draw(const GlRenderer *r, const OrbitCamera *cam, int width, in
     GLint loc_em    = glGetUniformLocation(r->pbr_program, "uEmissive");
     GLint loc_met   = glGetUniformLocation(r->pbr_program, "uMetallic");
     GLint loc_rgh   = glGetUniformLocation(r->pbr_program, "uRoughness");
+    GLint loc_amask = glGetUniformLocation(r->pbr_program, "uAlphaMask");
+    GLint loc_acut  = glGetUniformLocation(r->pbr_program, "uAlphaCutoff");
+    GLint loc_uvoff = glGetUniformLocation(r->pbr_program, "uUvOffset");
+    GLint loc_uvscl = glGetUniformLocation(r->pbr_program, "uUvScale");
+    GLint loc_hbc   = glGetUniformLocation(r->pbr_program, "uHasBaseColorTex");
+    GLint loc_hmr   = glGetUniformLocation(r->pbr_program, "uHasMRTex");
+    GLint loc_hem   = glGetUniformLocation(r->pbr_program, "uHasEmissiveTex");
 
     for (size_t i = 0; i < r->mesh_count; ++i) {
         const GlDrawMesh *dm = &r->meshes[i];
+        Mat4 world = mat4_mul(model_xf, dm->world_matrix);
+        Mat4 norm_mat = mat4_normal_matrix(world);
+
         float base[4] = {0.8f, 0.82f, 0.86f, 1.0f};
         float em[3] = {0.0f, 0.0f, 0.0f};
         float metal = 0.05f, rough = 0.55f;
-        int double_sided = 1;
+        int double_sided = 1, alpha_mask = 0;
+        float alpha_cutoff = 0.5f;
+        float uv_off[2] = {0.0f, 0.0f}, uv_scl[2] = {1.0f, 1.0f};
+        int has_bc = 0, has_mr = 0, has_em = 0;
 
         if (dm->material_index >= 0 && (size_t)dm->material_index < r->material_count) {
             const GltfMaterial *m = &r->materials[dm->material_index];
@@ -310,28 +498,58 @@ void renderer_gl_draw(const GlRenderer *r, const OrbitCamera *cam, int width, in
             metal = m->metallic;
             rough = m->roughness;
             double_sided = m->double_sided;
+            alpha_mask = m->alpha_mask;
+            alpha_cutoff = m->alpha_cutoff;
+            memcpy(uv_off, m->uv_offset, sizeof(uv_off));
+            memcpy(uv_scl, m->uv_scale, sizeof(uv_scl));
+            if (m->base_color_texture >= 0 && (size_t)m->base_color_texture < r->texture_count && r->textures[m->base_color_texture]) {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, r->textures[m->base_color_texture]);
+                has_bc = 1;
+            }
+            if (m->metallic_roughness_texture >= 0 && (size_t)m->metallic_roughness_texture < r->texture_count && r->textures[m->metallic_roughness_texture]) {
+                glActiveTexture(GL_TEXTURE0 + 1);
+                glBindTexture(GL_TEXTURE_2D, r->textures[m->metallic_roughness_texture]);
+                has_mr = 1;
+            }
+            if (m->emissive_texture >= 0 && (size_t)m->emissive_texture < r->texture_count && r->textures[m->emissive_texture]) {
+                glActiveTexture(GL_TEXTURE0 + 2);
+                glBindTexture(GL_TEXTURE_2D, r->textures[m->emissive_texture]);
+                has_em = 1;
+            }
         }
         if (double_sided || r->wireframe) glDisable(GL_CULL_FACE);
         else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
 
-        glUniformMatrix4fv(loc_model, 1, GL_FALSE, dm->world_matrix.m);
-        glUniformMatrix4fv(loc_nmat, 1, GL_FALSE, dm->normal_matrix.m);
+        glUniformMatrix4fv(loc_model, 1, GL_FALSE, world.m);
+        glUniformMatrix4fv(loc_nmat, 1, GL_FALSE, norm_mat.m);
         glUniform4f(loc_base, base[0], base[1], base[2], base[3]);
         glUniform3f(loc_em, em[0], em[1], em[2]);
         glUniform1f(loc_met, metal);
         glUniform1f(loc_rgh, rough);
+        glUniform1i(loc_amask, alpha_mask);
+        glUniform1f(loc_acut, alpha_cutoff);
+        glUniform2f(loc_uvoff, uv_off[0], uv_off[1]);
+        glUniform2f(loc_uvscl, uv_scl[0], uv_scl[1]);
+        glUniform1i(loc_hbc, has_bc);
+        glUniform1i(loc_hmr, has_mr);
+        glUniform1i(loc_hem, has_em);
 
         glBindVertexArray(dm->vao);
         glDrawElements(GL_TRIANGLES, dm->index_count, GL_UNSIGNED_INT, NULL);
     }
     glBindVertexArray(0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+    draw_gizmo_gl(r, vp);
 }
 
 void renderer_gl_destroy(GlRenderer *r) {
     clear_uploaded_scene(r);
     if (r->grid_vao) glDeleteVertexArrays(1, &r->grid_vao);
     if (r->grid_vbo) glDeleteBuffers(1, &r->grid_vbo);
+    if (r->gizmo_vao) glDeleteVertexArrays(1, &r->gizmo_vao);
+    if (r->gizmo_vbo) glDeleteBuffers(1, &r->gizmo_vbo);
     if (r->pbr_program) glDeleteProgram(r->pbr_program);
     if (r->line_program) glDeleteProgram(r->line_program);
     memset(r, 0, sizeof(*r));

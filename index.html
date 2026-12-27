@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pure C glTF OpenGL Viewer</title>
-  <meta name="description" content="A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, and live model inspection." />
+  <meta name="description" content="A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, embedded texture decoding, and interactive transform gizmos." />
   <meta property="og:title" content="Pure C glTF OpenGL Viewer" />
-  <meta property="og:description" content="A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, and live model inspection." />
+  <meta property="og:description" content="A zero-dependency C11 glTF 2.0 and GLB 3D model viewer with a native OpenGL 3.3 Core renderer, software PBR rasterizer, embedded texture decoding, and interactive transform gizmos." />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
   <style>
@@ -21,6 +21,10 @@
       --accent-dim: rgba(56, 189, 248, 0.14);
       --ok: #34d399;
       --warn: #f59e0b;
+      --warn-dim: rgba(245, 158, 11, 0.14);
+      --x-col: #f43f5e;
+      --y-col: #34d399;
+      --z-col: #3b82f6;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
     }
@@ -39,7 +43,7 @@
     .app {
       display: grid;
       grid-template-rows: 46px 1fr;
-      grid-template-columns: 272px 1fr 308px;
+      grid-template-columns: 274px 1fr 316px;
       height: 100vh;
       width: 100vw;
     }
@@ -79,11 +83,7 @@
       color: var(--muted);
       font-weight: 400;
     }
-    .tabs {
-      display: flex;
-      height: 100%;
-      gap: 2px;
-    }
+    .tabs { display: flex; height: 100%; gap: 2px; }
     .tab {
       background: transparent;
       border: 0;
@@ -98,11 +98,7 @@
     }
     .tab:hover { color: var(--text); }
     .tab.active { color: var(--text); border-bottom-color: var(--accent); }
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
+    .header-actions { display: flex; align-items: center; gap: 6px; }
     .btn {
       background: var(--panel-2);
       border: 1px solid var(--border);
@@ -113,13 +109,16 @@
       cursor: pointer;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
       transition: border-color 0.12s, background 0.12s, color 0.12s;
+      white-space: nowrap;
     }
     .btn:hover { border-color: #3a4459; background: #1d222e; }
     .btn.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
     .btn-primary { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
     .btn-primary:hover { background: rgba(56, 189, 248, 0.22); }
+    .btn-sm { padding: 4px 8px; font-size: 11px; font-family: var(--mono); }
 
     aside {
       background: var(--panel);
@@ -129,17 +128,14 @@
     }
     .left-panel { border-right: 1px solid var(--border); }
     .right-panel { border-left: 1px solid var(--border); }
-    .section {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border);
-    }
+    .section { padding: 12px 14px; border-bottom: 1px solid var(--border); }
     .section-title {
       font-family: var(--mono);
       font-size: 10px;
       letter-spacing: 0.08em;
       text-transform: uppercase;
       color: var(--muted);
-      margin: 0 0 10px 0;
+      margin: 0 0 9px 0;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -147,29 +143,23 @@
     .drop-zone {
       border: 1px dashed #313b4f;
       background: rgba(255,255,255,0.015);
-      padding: 14px 10px;
+      padding: 12px 10px;
       text-align: center;
       cursor: pointer;
       transition: border-color 0.15s, background 0.15s;
     }
-    .drop-zone:hover, .drop-zone.drag {
-      border-color: var(--accent);
-      background: var(--accent-dim);
-    }
-    .drop-zone strong { display: block; margin-bottom: 4px; font-weight: 500; }
-    .drop-zone span { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+    .drop-zone:hover, .drop-zone.drag { border-color: var(--accent); background: var(--accent-dim); }
+    .drop-zone strong { display: block; margin-bottom: 3px; font-weight: 500; font-size: 12.5px; }
+    .drop-zone span { color: var(--muted); font-size: 10.5px; font-family: var(--mono); }
+    .upload-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
 
-    .model-list, .source-list {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
+    .model-list, .source-list { display: flex; flex-direction: column; gap: 3px; }
     .list-item {
       background: transparent;
       border: 1px solid transparent;
       color: var(--text);
       text-align: left;
-      padding: 7px 9px;
+      padding: 6px 8px;
       cursor: pointer;
       font: inherit;
       display: flex;
@@ -181,19 +171,16 @@
     .list-item:hover { background: var(--panel-2); border-color: var(--border); }
     .list-item.active { background: var(--accent-dim); border-color: var(--accent); color: var(--text); }
     .list-item .meta { font-family: var(--mono); font-size: 10px; color: var(--muted); flex-shrink: 0; }
-    .list-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+    .list-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
 
-    .btn-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 6px;
-    }
+    .btn-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .gizmo-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
     .slider-row {
       display: grid;
-      grid-template-columns: 58px 1fr 42px;
+      grid-template-columns: 50px 1fr 40px;
       align-items: center;
       gap: 8px;
-      margin-bottom: 8px;
+      margin-bottom: 7px;
     }
     .slider-row label { font-family: var(--mono); font-size: 11px; color: var(--muted); }
     .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
@@ -216,34 +203,17 @@
       justify-content: center;
       cursor: grab;
       user-select: none;
-      background:
-        radial-gradient(circle at 50% 42%, #141923 0%, #0b0d12 72%);
+      background: radial-gradient(circle at 50% 42%, #141923 0%, #0b0d12 72%);
     }
     #viewport-wrap.dragging { cursor: grabbing; }
+    #viewport-wrap.gizmo-hover { cursor: move; }
     #render-canvas {
       width: 100%;
       height: 100%;
       object-fit: contain;
-      image-rendering: auto;
       pointer-events: none;
       display: block;
     }
-    .hud {
-      position: absolute;
-      left: 14px;
-      bottom: 12px;
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--muted);
-      background: rgba(12, 14, 18, 0.8);
-      border: 1px solid var(--border);
-      padding: 6px 10px;
-      pointer-events: none;
-      display: flex;
-      gap: 14px;
-      font-variant-numeric: tabular-nums;
-    }
-    .hud b { color: var(--text); font-weight: 500; }
     .hud-top {
       position: absolute;
       left: 14px;
@@ -252,26 +222,134 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       pointer-events: none;
+      flex-wrap: wrap;
     }
+    .gizmo-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(12, 14, 18, 0.88);
+      border: 1px solid var(--border);
+      padding: 4px;
+      pointer-events: auto;
+    }
+    .gizmo-toolbar .btn { padding: 4px 10px; font-size: 11.5px; border-color: transparent; background: transparent; }
+    .gizmo-toolbar .btn:hover { background: var(--panel-2); border-color: var(--border); }
+    .gizmo-toolbar .btn.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
+    .gizmo-toolbar .sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
     .hud-tag {
       font-family: var(--mono);
       font-size: 11px;
       color: var(--muted);
-      background: rgba(12, 14, 18, 0.8);
+      background: rgba(12, 14, 18, 0.84);
       border: 1px solid var(--border);
-      padding: 4px 9px;
+      padding: 5px 9px;
       pointer-events: auto;
     }
     .hud-tag span { color: var(--accent); }
-
-    .code-view {
-      display: none;
-      flex-direction: column;
-      width: 100%;
-      height: 100%;
-      background: #0a0c10;
+    .hud {
+      position: absolute;
+      left: 14px;
+      bottom: 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      background: rgba(12, 14, 18, 0.84);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      pointer-events: none;
+      display: flex;
+      gap: 13px;
+      font-variant-numeric: tabular-nums;
+      flex-wrap: wrap;
     }
+    .hud b { color: var(--text); font-weight: 500; }
+    .axis-x { color: var(--x-col); font-weight: 600; }
+    .axis-y { color: var(--y-col); font-weight: 600; }
+    .axis-z { color: var(--z-col); font-weight: 600; }
+
+    .banner {
+      display: none;
+      position: absolute;
+      bottom: 48px;
+      left: 14px;
+      right: 14px;
+      padding: 9px 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 10;
+    }
+    .banner.show { display: flex; }
+    .banner.error { background: #2c1318; border: 1px solid #8a2c3a; color: #fca5a5; }
+    .banner.warn { background: #2a200d; border: 1px solid #8a641b; color: #fcd34d; }
+
+    .xf-group { margin-bottom: 8px; }
+    .xf-label { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-bottom: 4px; display: block; }
+    .xf-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+    .xf-field {
+      display: grid;
+      grid-template-columns: 16px 1fr;
+      align-items: center;
+      background: #0a0c10;
+      border: 1px solid var(--border);
+    }
+    .xf-field span {
+      font-family: var(--mono);
+      font-size: 10px;
+      text-align: center;
+      font-weight: 700;
+    }
+    .xf-field input {
+      width: 100%;
+      background: transparent;
+      border: 0;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 4px;
+      font-variant-numeric: tabular-nums;
+      outline: none;
+    }
+    .xf-field input:focus { background: rgba(56, 189, 248, 0.08); }
+
+    .tex-grid { display: flex; flex-direction: column; gap: 6px; }
+    .tex-card {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      padding: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .tex-thumb {
+      width: 48px;
+      height: 48px;
+      object-fit: cover;
+      border: 1px solid #2e3646;
+      background: #090b0f;
+      flex-shrink: 0;
+      display: block;
+    }
+    .tex-info { min-width: 0; }
+    .tex-name { font-size: 11.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tex-meta { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 2px; }
+    .tex-tag {
+      display: inline-block;
+      margin-top: 3px;
+      font-family: var(--mono);
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border: 1px solid rgba(52, 211, 153, 0.4);
+      color: var(--ok);
+      background: rgba(52, 211, 153, 0.08);
+    }
+
+    .code-view { display: none; flex-direction: column; width: 100%; height: 100%; background: #0a0c10; }
     .code-view.open { display: flex; }
     .code-header {
       display: flex;
@@ -295,49 +373,15 @@
       tab-size: 4;
       white-space: pre;
     }
-
-    .kv-grid {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 5px 10px;
-      font-family: var(--mono);
-      font-size: 11.5px;
-    }
+    .kv-grid { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-family: var(--mono); font-size: 11.5px; }
     .kv-grid .k { color: var(--muted); }
     .kv-grid .v { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
-    .tree {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-    .tree-node {
-      padding: 4px 7px;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .mat-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 8px;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      margin-bottom: 5px;
-    }
-    .swatch {
-      width: 18px;
-      height: 18px;
-      border: 1px solid rgba(255,255,255,0.2);
-      flex-shrink: 0;
-    }
-    .mat-meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tree { font-family: var(--mono); font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; }
+    .tree-node { padding: 4px 7px; border: 1px solid var(--border); background: var(--panel-2); display: flex; justify-content: space-between; gap: 8px; }
+    .mat-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); background: var(--panel-2); margin-bottom: 5px; }
+    .swatch { width: 18px; height: 18px; border: 1px solid rgba(255,255,255,0.2); flex-shrink: 0; }
+    .mat-meta { font-family: var(--mono); font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mat-name { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
     .build-box {
       font-family: var(--mono);
       font-size: 11px;
@@ -349,34 +393,9 @@
       white-space: pre-wrap;
       margin: 0;
     }
-    .error-banner {
-      display: none;
-      position: absolute;
-      bottom: 48px;
-      left: 14px;
-      right: 14px;
-      background: #2c1318;
-      border: 1px solid #8a2c3a;
-      color: #fca5a5;
-      padding: 8px 12px;
-      font-family: var(--mono);
-      font-size: 11.5px;
-    }
-    .error-banner.show { display: block; }
-    .help-note {
-      color: var(--muted);
-      font-size: 11.5px;
-      line-height: 1.45;
-      margin: 0 0 8px 0;
-    }
+    .help-note { color: var(--muted); font-size: 11.5px; line-height: 1.45; margin: 0 0 8px 0; }
     @media (max-width: 980px) {
-      .app {
-        grid-template-columns: 1fr;
-        grid-template-rows: 46px 52vh auto auto;
-        overflow-y: auto;
-        height: auto;
-        min-height: 100vh;
-      }
+      .app { grid-template-columns: 1fr; grid-template-rows: 46px 52vh auto auto; overflow-y: auto; height: auto; min-height: 100vh; }
       body { overflow-y: auto; }
       .left-panel { border-right: 0; border-bottom: 1px solid var(--border); }
       .right-panel { border-left: 0; border-top: 1px solid var(--border); }
@@ -399,18 +418,25 @@
         <button class="tab" id="tab-build" type="button">Native OpenGL Build</button>
       </div>
       <div class="header-actions">
-        <button class="btn" id="btn-upload-top" type="button">Load .gltf / .glb</button>
-        <button class="btn btn-primary" id="btn-reset" type="button">Reset Camera</button>
+        <button class="btn" id="btn-upload-top" type="button">Load Files</button>
+        <button class="btn" id="btn-folder-top" type="button">Load Folder</button>
+        <button class="btn btn-primary" id="btn-reset-cam" type="button">Reset Camera</button>
       </div>
     </header>
 
     <aside class="left-panel">
-      <div class="section" id="left-models">
+      <div class="section">
         <div class="section-title"><span>Load 3D Model</span></div>
         <div class="drop-zone" id="drop-zone">
-          <strong>Drop .gltf or .glb file</strong>
-          <span>or click to browse disk</span>
-          <input type="file" id="file-input" accept=".gltf,.glb" hidden />
+          <strong>Drop .glb, .gltf + .bin, or folder</strong>
+          <span>multi-file &amp; texture folder ready</span>
+          <input type="file" id="file-input" multiple accept=".gltf,.glb,.bin,.png,.jpg,.jpeg,.bmp,.tga" hidden />
+          <input type="file" id="folder-input" webkitdirectory multiple hidden />
+          <input type="file" id="attach-input" multiple accept=".bin,.png,.jpg,.jpeg,.bmp,.tga,.gltf" hidden />
+        </div>
+        <div class="upload-row">
+          <button class="btn btn-sm" id="btn-pick-files" type="button">+ Files</button>
+          <button class="btn btn-sm" id="btn-pick-folder" type="button">+ Folder</button>
         </div>
       </div>
 
@@ -420,9 +446,20 @@
       </div>
 
       <div class="section">
+        <div class="section-title"><span>Transform Gizmo</span><span>1–4</span></div>
+        <div class="gizmo-grid">
+          <button class="btn btn-sm" data-gizmo="none" type="button" title="Orbit camera (1)">Orbit</button>
+          <button class="btn btn-sm active" data-gizmo="move" type="button" title="Move gizmo (2)">Move</button>
+          <button class="btn btn-sm" data-gizmo="rotate" type="button" title="Rotate gizmo (3)">Rotate</button>
+          <button class="btn btn-sm" data-gizmo="scale" type="button" title="Scale gizmo (4)">Scale</button>
+        </div>
+        <button class="btn btn-sm" id="btn-reset-xf" type="button" style="width:100%; margin-top:6px;">Reset Transform (0)</button>
+      </div>
+
+      <div class="section">
         <div class="section-title"><span>Render Mode</span></div>
         <div class="btn-grid">
-          <button class="btn active" data-mode="pbr" type="button">PBR Shaded</button>
+          <button class="btn active" data-mode="pbr" type="button">PBR Textured</button>
           <button class="btn" data-mode="wireframe" type="button">Wireframe</button>
           <button class="btn" data-mode="normals" type="button">Normals</button>
           <button class="btn" data-mode="flat" type="button">Flat Lit</button>
@@ -430,7 +467,7 @@
       </div>
 
       <div class="section">
-        <div class="section-title"><span>Viewport Options</span></div>
+        <div class="section-title"><span>Camera</span></div>
         <div class="btn-grid">
           <button class="btn active" id="btn-grid" type="button">Grid: On</button>
           <button class="btn" id="btn-spin" type="button">Auto Orbit</button>
@@ -462,18 +499,35 @@
 
     <main class="main-stage">
       <div id="viewport-wrap">
-        <canvas id="render-canvas" width="760" height="520"></canvas>
+        <canvas id="render-canvas" width="760" height="500"></canvas>
         <div class="hud-top">
-          <div class="hud-tag">Renderer: <span>Pure C11 Software PBR (preview)</span> · Native target: OpenGL 3.3 + GLFW</div>
+          <div class="gizmo-toolbar" id="gizmo-toolbar">
+            <button class="btn" data-gizmo="none" type="button">Orbit</button>
+            <button class="btn active" data-gizmo="move" type="button">Move</button>
+            <button class="btn" data-gizmo="rotate" type="button">Rotate</button>
+            <button class="btn" data-gizmo="scale" type="button">Scale</button>
+            <div class="sep"></div>
+            <button class="btn" id="btn-reset-xf-top" type="button">Reset</button>
+          </div>
           <div class="hud-tag" id="hud-model">No model</div>
         </div>
-        <div class="error-banner" id="error-banner"></div>
+
+        <div class="banner error" id="error-banner">
+          <span id="error-text"></span>
+          <button class="btn btn-sm" id="btn-dismiss-err" type="button">Dismiss</button>
+        </div>
+        <div class="banner warn" id="missing-banner">
+          <span id="missing-text"></span>
+          <button class="btn btn-sm btn-primary" id="btn-attach-missing" type="button">Attach .bin / textures</button>
+        </div>
+
         <div class="hud">
-          <span>Drag: <b>Orbit</b></span>
-          <span>Wheel: <b>Zoom</b></span>
+          <span>Gizmo: <b id="hud-gizmo">Move</b></span>
+          <span>Axis: <b id="hud-axis">None</b></span>
+          <span>Drag handle: <b>Transform</b></span>
           <span>Frame: <b id="hud-time">0 ms</b></span>
           <span>Tris: <b id="hud-tris">0</b></span>
-          <span>Verts: <b id="hud-verts">0</b></span>
+          <span>Tex: <b id="hud-tex">0</b></span>
         </div>
       </div>
 
@@ -488,94 +542,126 @@
       <div class="code-view" id="build-view">
         <div class="code-header">
           <span>Native Desktop OpenGL 3.3 Core Build</span>
-          <span>Zero external JSON/GLAD dependencies</span>
+          <span>Embedded Textures + Gizmos + Multi-file glTF</span>
         </div>
         <div style="padding:18px 20px; overflow:auto; max-width:780px;">
           <p class="help-note" style="color:var(--text); font-size:13px; margin-bottom:12px;">
-            This project is written purely in <b>C11</b> with zero React, Vue, Next.js, Kotlin, or Swift.
-            Because this cloud preview container has no physical display or GPU/OpenGL headers installed,
-            the live preview renders frames using the companion pure-C software PBR rasterizer
-            (<code>src/software_renderer.c</code>) over the exact same glTF 2.0 / GLB loader (<code>src/gltf.c</code>).
-          </p>
-          <p class="help-note">
-            To open the hardware-accelerated <b>OpenGL 3.3 Core</b> window locally:
+            Written purely in <b>C11</b> with zero React, Vue, Next.js, Kotlin, or Swift.
+            Embedded <code>.glb</code> PNG/JPEG/BMP/TGA textures are decoded in pure C via bundled <code>stb_image.h</code>
+            and uploaded as mipmapped OpenGL 3.3 textures (or sampled bilinearly by the software PBR rasterizer in this cloud preview).
           </p>
           <div class="section-title" style="margin-top:14px;"><span>Ubuntu / Debian</span></div>
           <pre class="build-box">sudo apt install build-essential libglfw3-dev libgl1-mesa-dev
 make
-./build/gltf_viewer assets/robot_arm.gltf</pre>
+./build/gltf_viewer assets/textured_crate.glb</pre>
 
           <div class="section-title" style="margin-top:14px;"><span>macOS (Homebrew)</span></div>
           <pre class="build-box">brew install glfw
 make
-./build/gltf_viewer assets/torus_knot.glb</pre>
+./build/gltf_viewer assets/textured_crate.glb</pre>
 
-          <div class="section-title" style="margin-top:14px;"><span>Windows (CMake + vcpkg or MinGW)</span></div>
-          <pre class="build-box">cmake -B build -DCMAKE_BUILD_TYPE=Release
+          <div class="section-title" style="margin-top:14px;"><span>Windows (CMake / GitHub Actions)</span></div>
+          <pre class="build-box">cmake -B build -A x64
 cmake --build build --config Release
-./build/Release/gltf_viewer.exe assets/pbr_spheres.glb</pre>
+./build/Release/gltf_viewer.exe assets/textured_crate.glb</pre>
 
           <div class="section-title" style="margin-top:14px;"><span>OpenGL Window Controls</span></div>
           <pre class="build-box">Left Mouse Drag   Orbit camera around model
 Right Mouse Drag  Pan camera target
 Scroll Wheel      Zoom in / out
 Drag &amp; Drop       Load any .gltf or .glb file directly into the window
-W                 Toggle wireframe rendering
-N                 Toggle normal visualization
-G                 Toggle reference floor grid
-Space             Toggle turntable auto-rotation
-R                 Reset camera to auto-fit bounds
-Esc               Quit</pre>
+1 / 2 / 3 / 0     Move / Rotate / Scale gizmo / Hide gizmo
+Shift + R         Reset model transform
+W / N / G         Wireframe / Normals / Floor Grid
+Space / R / Esc   Auto-rotate / Reset camera / Quit</pre>
         </div>
       </div>
     </main>
 
     <aside class="right-panel">
       <div class="section">
+        <div class="section-title"><span>Model Transform</span><span>Gizmo Sync</span></div>
+        <div class="xf-group">
+          <span class="xf-label">Position</span>
+          <div class="xf-row">
+            <label class="xf-field"><span class="axis-x">X</span><input id="tx" type="number" step="0.1" value="0" /></label>
+            <label class="xf-field"><span class="axis-y">Y</span><input id="ty" type="number" step="0.1" value="0" /></label>
+            <label class="xf-field"><span class="axis-z">Z</span><input id="tz" type="number" step="0.1" value="0" /></label>
+          </div>
+        </div>
+        <div class="xf-group">
+          <span class="xf-label">Rotation (deg)</span>
+          <div class="xf-row">
+            <label class="xf-field"><span class="axis-x">X</span><input id="rx" type="number" step="5" value="0" /></label>
+            <label class="xf-field"><span class="axis-y">Y</span><input id="ry" type="number" step="5" value="0" /></label>
+            <label class="xf-field"><span class="axis-z">Z</span><input id="rz" type="number" step="5" value="0" /></label>
+          </div>
+        </div>
+        <div class="xf-group" style="margin-bottom:0">
+          <span class="xf-label">Scale</span>
+          <div class="xf-row">
+            <label class="xf-field"><span class="axis-x">X</span><input id="sx" type="number" step="0.1" min="0.05" value="1" /></label>
+            <label class="xf-field"><span class="axis-y">Y</span><input id="sy" type="number" step="0.1" min="0.05" value="1" /></label>
+            <label class="xf-field"><span class="axis-z">Z</span><input id="sz" type="number" step="0.1" min="0.05" value="1" /></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>Textures</span><span id="tex-count">0</span></div>
+        <div class="tex-grid" id="info-textures"><span class="help-note" style="margin:0">No textures in model</span></div>
+      </div>
+
+      <div class="section">
         <div class="section-title"><span>Scene Telemetry</span><span id="info-format">—</span></div>
         <div class="kv-grid" id="info-stats">
           <span class="k">Generator</span><span class="v">—</span>
-          <span class="k">Version</span><span class="v">—</span>
           <span class="k">Nodes</span><span class="v">0</span>
           <span class="k">Meshes</span><span class="v">0</span>
-          <span class="k">Primitives</span><span class="v">0</span>
           <span class="k">Materials</span><span class="v">0</span>
           <span class="k">Vertices</span><span class="v">0</span>
           <span class="k">Triangles</span><span class="v">0</span>
-          <span class="k">Radius</span><span class="v">0.00</span>
+          <span class="k">Bounds R</span><span class="v">0.00</span>
         </div>
       </div>
 
       <div class="section">
         <div class="section-title"><span>Materials (PBR)</span></div>
-        <div id="info-materials"><span class="help-note">No materials</span></div>
+        <div id="info-materials"><span class="help-note" style="margin:0">No materials</span></div>
       </div>
 
       <div class="section">
         <div class="section-title"><span>Node Hierarchy</span></div>
         <div class="tree" id="info-nodes"></div>
       </div>
-
-      <div class="section">
-        <div class="section-title"><span>Run Native OpenGL</span></div>
-        <pre class="build-box">make
-./build/gltf_viewer assets/robot_arm.gltf</pre>
-      </div>
     </aside>
   </div>
 
   <script>
     (function () {
+      const RENDER_W = 720;
+      const RENDER_H = 480;
+
       const state = {
         model: '',
+        center: [0, 0, 0],
+        radius: 1.5,
         yaw: 35,
         pitch: 22,
         zoom: 2.7,
         mode: 'pbr',
         grid: 1,
         spin: false,
+        gizmo: 'move',
+        hoverAxis: 'none',
+        activeAxis: 'none',
+        tx: 0, ty: 0, tz: 0,
+        rx: 0, ry: 0, rz: 0,
+        sx: 1, sy: 1, sz: 1,
+        pendingUploadGroup: '',
+        pendingGltfName: '',
         activeTab: 'viewport',
-        activeSource: 'src/main.c',
+        activeSource: 'src/gltf.c',
         rendering: false,
         queued: false,
       };
@@ -584,10 +670,9 @@ Esc               Quit</pre>
       const ctx = canvas.getContext('2d');
       const wrap = document.getElementById('viewport-wrap');
       const errBanner = document.getElementById('error-banner');
-      const hudTime = document.getElementById('hud-time');
-      const hudTris = document.getElementById('hud-tris');
-      const hudVerts = document.getElementById('hud-verts');
-      const hudModel = document.getElementById('hud-model');
+      const errText = document.getElementById('error-text');
+      const missingBanner = document.getElementById('missing-banner');
+      const missingText = document.getElementById('missing-text');
 
       const sYaw = document.getElementById('s-yaw');
       const sPitch = document.getElementById('s-pitch');
@@ -596,10 +681,20 @@ Esc               Quit</pre>
       const vPitch = document.getElementById('v-pitch');
       const vZoom = document.getElementById('v-zoom');
 
+      const xfIds = ['tx', 'ty', 'tz', 'rx', 'ry', 'rz', 'sx', 'sy', 'sz'];
+
       function showError(msg) {
         if (!msg) { errBanner.classList.remove('show'); return; }
-        errBanner.textContent = msg;
+        errText.textContent = msg;
         errBanner.classList.add('show');
+      }
+
+      function showMissing(msg, group, logicalName) {
+        if (!msg) { missingBanner.classList.remove('show'); return; }
+        state.pendingUploadGroup = group || '';
+        state.pendingGltfName = logicalName || '';
+        missingText.textContent = msg;
+        missingBanner.classList.add('show');
       }
 
       function syncSliders() {
@@ -609,6 +704,163 @@ Esc               Quit</pre>
         vYaw.textContent = Math.round(state.yaw) + '°';
         vPitch.textContent = Math.round(state.pitch) + '°';
         vZoom.textContent = state.zoom.toFixed(1) + 'x';
+      }
+
+      function syncTransformInputs() {
+        document.getElementById('tx').value = state.tx.toFixed(2);
+        document.getElementById('ty').value = state.ty.toFixed(2);
+        document.getElementById('tz').value = state.tz.toFixed(2);
+        document.getElementById('rx').value = Math.round(state.rx);
+        document.getElementById('ry').value = Math.round(state.ry);
+        document.getElementById('rz').value = Math.round(state.rz);
+        document.getElementById('sx').value = state.sx.toFixed(2);
+        document.getElementById('sy').value = state.sy.toFixed(2);
+        document.getElementById('sz').value = state.sz.toFixed(2);
+      }
+
+      function setGizmo(mode) {
+        state.gizmo = mode;
+        state.hoverAxis = 'none';
+        state.activeAxis = 'none';
+        document.querySelectorAll('[data-gizmo]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.gizmo === mode);
+        });
+        const label = mode === 'none' ? 'Orbit' : (mode[0].toUpperCase() + mode.slice(1));
+        document.getElementById('hud-gizmo').textContent = label;
+        document.getElementById('hud-axis').textContent = 'None';
+        requestRender();
+      }
+
+      function resetTransform() {
+        state.tx = 0; state.ty = 0; state.tz = 0;
+        state.rx = 0; state.ry = 0; state.rz = 0;
+        state.sx = 1; state.sy = 1; state.sz = 1;
+        syncTransformInputs();
+        requestRender();
+      }
+
+      /* Camera & projection helpers matching src/camera.c & src/math3d.c for exact gizmo picking */
+      function vSub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+      function vAdd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+      function vScale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+      function vDot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+      function vCross(a, b) { return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]; }
+      function vNorm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; }
+
+      function getCameraBasis() {
+        const yaw = state.yaw * Math.PI / 180;
+        const pitch = state.pitch * Math.PI / 180;
+        const r = Math.max(0.05, state.radius);
+        const dist = r * state.zoom;
+        const t = state.center;
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const eye = [
+          t[0] + dist * cp * Math.sin(yaw),
+          t[1] + dist * sp,
+          t[2] + dist * cp * Math.cos(yaw),
+        ];
+        const f = vNorm(vSub(t, eye));
+        let right = vCross(f, [0, 1, 0]);
+        if (Math.hypot(right[0], right[1], right[2]) < 1e-5) right = vCross(f, [0, 0, 1]);
+        right = vNorm(right);
+        const up = vNorm(vCross(right, f));
+        return { eye, f, right, up, dist };
+      }
+
+      function getCanvasImageRect() {
+        const rect = wrap.getBoundingClientRect();
+        const aspect = RENDER_W / RENDER_H;
+        let iw = rect.width, ih = rect.height, ox = 0, oy = 0;
+        if (rect.width / rect.height > aspect) {
+          iw = rect.height * aspect;
+          ox = (rect.width - iw) * 0.5;
+        } else {
+          ih = rect.width / aspect;
+          oy = (rect.height - ih) * 0.5;
+        }
+        return { left: rect.left + ox, top: rect.top + oy, width: iw, height: ih };
+      }
+
+      function projectToClient(p) {
+        const cam = getCameraBasis();
+        const d = vSub(p, cam.eye);
+        const cz = vDot(d, cam.f);
+        if (cz <= 0.05) return null;
+        const cx = vDot(d, cam.right);
+        const cy = vDot(d, cam.up);
+        const fov = 42 * Math.PI / 180;
+        const f = 1 / Math.tan(fov * 0.5);
+        const aspect = RENDER_W / RENDER_H;
+        const nx = (cx * f / aspect) / cz;
+        const ny = (cy * f) / cz;
+        const ir = getCanvasImageRect();
+        return {
+          x: ir.left + (nx * 0.5 + 0.5) * ir.width,
+          y: ir.top + (0.5 - ny * 0.5) * ir.height,
+        };
+      }
+
+      function distToSeg(px, py, ax, ay, bx, by) {
+        const dx = bx - ax, dy = by - ay;
+        const l2 = dx * dx + dy * dy;
+        let t = l2 > 1e-6 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0;
+        t = Math.max(0, Math.min(1, t));
+        return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+      }
+
+      function pickGizmoAxis(clientX, clientY) {
+        if (state.gizmo === 'none' || !state.model) return 'none';
+        const origin = vAdd(state.center, [state.tx, state.ty, state.tz]);
+        const size = Math.max(0.4, state.radius * 0.92);
+        const po = projectToClient(origin);
+        if (!po) return 'none';
+
+        if (state.gizmo === 'scale' && Math.hypot(clientX - po.x, clientY - po.y) < 15) {
+          return 'all';
+        }
+
+        const axes = [
+          { id: 'x', dir: [1, 0, 0] },
+          { id: 'y', dir: [0, 1, 0] },
+          { id: 'z', dir: [0, 0, 1] },
+        ];
+
+        let bestAxis = 'none';
+        let bestDist = 16;
+
+        if (state.gizmo === 'move' || state.gizmo === 'scale') {
+          for (const a of axes) {
+            const pt = projectToClient(vAdd(origin, vScale(a.dir, size)));
+            if (!pt) continue;
+            const dTip = Math.hypot(clientX - pt.x, clientY - pt.y);
+            const dSeg = distToSeg(clientX, clientY, po.x, po.y, pt.x, pt.y);
+            const d = Math.min(dTip * 0.85, dSeg);
+            if (d < bestDist) { bestDist = d; bestAxis = a.id; }
+          }
+        } else if (state.gizmo === 'rotate') {
+          const rr = size * 0.88;
+          const basis = {
+            x: [[0, 1, 0], [0, 0, 1]],
+            y: [[1, 0, 0], [0, 0, 1]],
+            z: [[1, 0, 0], [0, 1, 0]],
+          };
+          for (const a of axes) {
+            const [u, v] = basis[a.id];
+            const segs = 36;
+            let prev = null;
+            for (let i = 0; i <= segs; ++i) {
+              const ang = (i / segs) * Math.PI * 2;
+              const p = vAdd(origin, vAdd(vScale(u, Math.cos(ang) * rr), vScale(v, Math.sin(ang) * rr)));
+              const sp = projectToClient(p);
+              if (prev && sp) {
+                const d = distToSeg(clientX, clientY, prev.x, prev.y, sp.x, sp.y);
+                if (d < bestDist) { bestDist = d; bestAxis = a.id; }
+              }
+              prev = sp;
+            }
+          }
+        }
+        return bestAxis;
       }
 
       function switchTab(tab) {
@@ -626,12 +878,31 @@ Esc               Quit</pre>
         if (!state.model) return;
         if (state.rendering) { state.queued = true; return; }
         state.rendering = true;
-        const w = 720;
-        const h = 480;
-        const url = `/api/render?model=${encodeURIComponent(state.model)}&yaw=${state.yaw.toFixed(2)}&pitch=${state.pitch.toFixed(2)}&zoom=${state.zoom.toFixed(3)}&mode=${state.mode}&grid=${state.grid}&w=${w}&h=${h}`;
+        const axis = state.activeAxis !== 'none' ? state.activeAxis : state.hoverAxis;
+        const q = new URLSearchParams({
+          model: state.model,
+          yaw: state.yaw.toFixed(2),
+          pitch: state.pitch.toFixed(2),
+          zoom: state.zoom.toFixed(3),
+          mode: state.mode,
+          grid: String(state.grid),
+          gizmo: state.gizmo,
+          axis: axis,
+          tx: state.tx.toFixed(3),
+          ty: state.ty.toFixed(3),
+          tz: state.tz.toFixed(3),
+          rx: state.rx.toFixed(2),
+          ry: state.ry.toFixed(2),
+          rz: state.rz.toFixed(2),
+          sx: state.sx.toFixed(3),
+          sy: state.sy.toFixed(3),
+          sz: state.sz.toFixed(3),
+          w: String(RENDER_W),
+          h: String(RENDER_H),
+        });
         const t0 = performance.now();
         try {
-          const res = await fetch(url);
+          const res = await fetch('/api/render?' + q.toString());
           if (!res.ok) throw new Error(await res.text());
           const blob = await res.blob();
           const bmp = await createImageBitmap(blob);
@@ -641,59 +912,89 @@ Esc               Quit</pre>
           }
           ctx.drawImage(bmp, 0, 0);
           if (bmp.close) bmp.close();
-          hudTime.textContent = Math.round(performance.now() - t0) + ' ms';
+          document.getElementById('hud-time').textContent = Math.round(performance.now() - t0) + ' ms';
           showError('');
         } catch (e) {
           showError('Render failed: ' + (e.message || e));
         } finally {
           state.rendering = false;
-          if (state.queued) {
-            state.queued = false;
-            requestRender();
-          }
+          if (state.queued) { state.queued = false; requestRender(); }
         }
       }
 
       async function loadInfo() {
         if (!state.model) return;
         try {
-          const res = await fetch(`/api/info?model=${encodeURIComponent(state.model)}`);
-          if (!res.ok) throw new Error(await res.text());
+          const res = await fetch('/api/info?model=' + encodeURIComponent(state.model));
           const d = await res.json();
-          hudModel.textContent = state.model;
-          hudTris.textContent = d.triangles.toLocaleString();
-          hudVerts.textContent = d.vertices.toLocaleString();
+          if (!res.ok || d.status !== 'ok') {
+            if (d.message && d.message.includes('Missing external buffer')) {
+              const parts = state.model.split('/');
+              showMissing(d.message, parts.length > 1 ? parts[0] : '', state.model);
+            } else {
+              showError(d.message || 'Failed to load model');
+            }
+            return;
+          }
+          showMissing('');
+          state.center = Array.isArray(d.center) ? d.center : [0, 0, 0];
+          state.radius = Number(d.radius) || 1.5;
+
+          document.getElementById('hud-model').textContent = state.model;
+          document.getElementById('hud-tris').textContent = d.triangles.toLocaleString();
+          document.getElementById('hud-tex').textContent = String((d.textures || []).length);
+          document.getElementById('tex-count').textContent = String((d.textures || []).length);
           document.getElementById('info-format').textContent = d.format || 'glTF 2.0';
+
           document.getElementById('info-stats').innerHTML = `
             <span class="k">Generator</span><span class="v">${escapeHtml(d.generator || '—')}</span>
-            <span class="k">Version</span><span class="v">${escapeHtml(d.version || '2.0')}</span>
             <span class="k">Nodes</span><span class="v">${d.nodes.length}</span>
             <span class="k">Meshes</span><span class="v">${d.meshCount}</span>
-            <span class="k">Primitives</span><span class="v">${d.primitiveCount}</span>
             <span class="k">Materials</span><span class="v">${d.materials.length}</span>
             <span class="k">Vertices</span><span class="v">${d.vertices.toLocaleString()}</span>
             <span class="k">Triangles</span><span class="v">${d.triangles.toLocaleString()}</span>
             <span class="k">Bounds R</span><span class="v">${Number(d.radius).toFixed(2)}</span>
           `;
+
+          const texEl = document.getElementById('info-textures');
+          const textures = d.textures || [];
+          if (!textures.length) {
+            texEl.innerHTML = '<span class="help-note" style="margin:0">No embedded or external textures</span>';
+          } else {
+            texEl.innerHTML = textures.map((t) => {
+              const url = `/api/texture?model=${encodeURIComponent(state.model)}&index=${t.index}&v=${Date.now()}`;
+              const badge = t.embedded ? 'EMBEDDED' : 'EXTERNAL';
+              return `<div class="tex-card">
+                ${t.loaded ? `<img class="tex-thumb" src="${url}" alt="${escapeHtml(t.name)}" />` : `<div class="tex-thumb"></div>`}
+                <div class="tex-info">
+                  <div class="tex-name">${escapeHtml(t.name)}</div>
+                  <div class="tex-meta">${t.width}×${t.height} · ${escapeHtml(t.mime)}</div>
+                  <span class="tex-tag">${t.loaded ? badge : 'UNRESOLVED'}</span>
+                </div>
+              </div>`;
+            }).join('');
+          }
+
           const matEl = document.getElementById('info-materials');
           if (!d.materials.length) {
-            matEl.innerHTML = '<span class="help-note">Default PBR material</span>';
+            matEl.innerHTML = '<span class="help-note" style="margin:0">Default PBR material</span>';
           } else {
             matEl.innerHTML = d.materials.map((m) => {
               const r = Math.round(m.color[0] * 255);
               const g = Math.round(m.color[1] * 255);
               const b = Math.round(m.color[2] * 255);
+              const texNote = m.baseColorTexture >= 0 ? ` · tex #${m.baseColorTexture}` : '';
               return `<div class="mat-row">
                 <div class="swatch" style="background:rgb(${r},${g},${b})"></div>
                 <div style="min-width:0">
                   <div class="mat-name">${escapeHtml(m.name)}</div>
-                  <div class="mat-meta">metal ${m.metallic.toFixed(2)} · rough ${m.roughness.toFixed(2)}</div>
+                  <div class="mat-meta">metal ${m.metallic.toFixed(2)} · rough ${m.roughness.toFixed(2)}${texNote}</div>
                 </div>
               </div>`;
             }).join('');
           }
-          const nodeEl = document.getElementById('info-nodes');
-          nodeEl.innerHTML = d.nodes.map((n) => {
+
+          document.getElementById('info-nodes').innerHTML = d.nodes.map((n) => {
             const pad = n.depth * 10;
             return `<div class="tree-node" style="margin-left:${pad}px">
               <span>${escapeHtml(n.name)}</span>
@@ -711,15 +1012,19 @@ Esc               Quit</pre>
         document.getElementById('model-count').textContent = String(list.length);
         const container = document.getElementById('model-list');
         if (selectName) state.model = selectName;
-        else if (!state.model && list.length) state.model = list[0].name;
+        else if (!state.model && list.length) {
+          const preferred = list.find((m) => m.name === 'textured_crate.glb') || list[0];
+          state.model = preferred.name;
+        }
         container.innerHTML = '';
         list.forEach((m) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'list-item' + (m.name === state.model ? ' active' : '');
-          btn.innerHTML = `<span class="name">${escapeHtml(m.name)}</span><span class="meta">${(m.size / 1024).toFixed(1)} KB</span>`;
+          btn.innerHTML = `<span class="name" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span><span class="meta">${(m.size / 1024).toFixed(1)} KB</span>`;
           btn.onclick = () => {
             state.model = m.name;
+            resetTransform();
             loadModels(m.name);
             loadInfo();
             requestRender();
@@ -753,47 +1058,142 @@ Esc               Quit</pre>
         state.activeSource = file;
         document.getElementById('code-filename').textContent = file;
         const dl = document.getElementById('code-download');
-        dl.href = `/api/source?file=${encodeURIComponent(file)}`;
+        dl.href = '/api/source?file=' + encodeURIComponent(file);
         dl.download = file.split('/').pop();
-        const res = await fetch(`/api/source?file=${encodeURIComponent(file)}`);
+        const res = await fetch('/api/source?file=' + encodeURIComponent(file));
         document.getElementById('code-content').textContent = await res.text();
       }
 
-      async function uploadFile(file) {
-        if (!file) return;
-        const ext = file.name.toLowerCase().endsWith('.glb') ? '.glb' : '.gltf';
-        if (!file.name.toLowerCase().endsWith('.gltf') && !file.name.toLowerCase().endsWith('.glb')) {
-          showError('Please choose a .gltf or .glb file.');
+      /* Multi-file & folder upload (fixes empty scene.gltf when scene.bin/textures are separate!) */
+      function normalizeRelPath(itemPath) {
+        return itemPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      }
+
+      async function uploadEntries(entries, existingGroup) {
+        if (!entries.length) return;
+        const validExt = /\.(gltf|glb|bin|png|jpg|jpeg|bmp|tga)$/i;
+        const filtered = entries.filter((e) => validExt.test(e.path));
+        if (!filtered.length) {
+          showError('Select .glb, .gltf, .bin, or texture image files (.png, .jpg, .bmp, .tga).');
           return;
         }
-        try {
-          const buf = await file.arrayBuffer();
-          const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
+
+        // Single standalone .glb uploads directly
+        if (!existingGroup && filtered.length === 1 && /\.glb$/i.test(filtered[0].path)) {
+          const f = filtered[0].file;
+          const buf = await f.arrayBuffer();
+          const res = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream' },
             body: buf,
           });
-          if (!res.ok) throw new Error(await res.text());
+          if (!res.ok) { showError(await res.text()); return; }
           const d = await res.json();
+          showMissing('');
+          showError('');
+          resetTransform();
           await loadModels(d.name);
           await loadInfo();
           switchTab('viewport');
           requestRender();
-        } catch (e) {
-          showError('Upload failed (' + ext + '): ' + (e.message || e));
+          return;
         }
+
+        const group = existingGroup || ('scene_' + Date.now().toString(36));
+        const gltfEntries = filtered.filter((e) => /\.(gltf|glb)$/i.test(e.path));
+        let lastGltfLogical = state.pendingGltfName || '';
+
+        // Strip common leading folder name from webkitRelativePath so scene.gltf sits at group root
+        let commonPrefix = '';
+        if (!existingGroup && filtered.length > 0 && filtered[0].path.includes('/')) {
+          const firstSeg = filtered[0].path.split('/')[0] + '/';
+          if (filtered.every((e) => e.path.startsWith(firstSeg))) commonPrefix = firstSeg;
+        }
+
+        try {
+          for (const e of filtered) {
+            const rel = normalizeRelPath(commonPrefix ? e.path.slice(commonPrefix.length) : e.path);
+            const buf = await e.file.arrayBuffer();
+            const q = new URLSearchParams({ group, path: rel, defer: '1' });
+            const res = await fetch('/api/upload?' + q.toString(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: buf,
+            });
+            if (!res.ok) throw new Error(await res.text());
+            const d = await res.json();
+            if (/\.(gltf|glb)$/i.test(rel)) lastGltfLogical = d.name;
+          }
+
+          if (!lastGltfLogical && gltfEntries.length === 0) {
+            showError('Uploaded companion files, but no .gltf or .glb scene file was selected yet.');
+            return;
+          }
+
+          const vRes = await fetch('/api/validate?model=' + encodeURIComponent(lastGltfLogical));
+          const vd = await vRes.json();
+          if (!vRes.ok || vd.status !== 'ok') {
+            showError('');
+            showMissing(vd.message || 'Missing companion .bin buffer for this .gltf file.', group, lastGltfLogical);
+            await loadModels(lastGltfLogical);
+            return;
+          }
+
+          showError('');
+          showMissing('');
+          resetTransform();
+          await loadModels(vd.name || lastGltfLogical);
+          await loadInfo();
+          switchTab('viewport');
+          requestRender();
+        } catch (err) {
+          showError('Upload failed: ' + (err.message || err));
+        }
+      }
+
+      async function collectDropEntries(dataTransfer) {
+        const out = [];
+        const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+        if (items.length && items[0].webkitGetAsEntry) {
+          async function walk(entry, prefix) {
+            if (!entry) return;
+            if (entry.isFile) {
+              const file = await new Promise((res) => entry.file(res));
+              out.push({ path: prefix + file.name, file });
+            } else if (entry.isDirectory) {
+              const reader = entry.createReader();
+              const readAll = async () => {
+                let batch;
+                do {
+                  batch = await new Promise((res) => reader.readEntries(res));
+                  for (const child of batch) await walk(child, prefix + entry.name + '/');
+                } while (batch.length > 0);
+              };
+              await readAll();
+            }
+          }
+          for (const it of items) await walk(it.webkitGetAsEntry(), '');
+          return out;
+        }
+        return Array.from(dataTransfer.files).map((f) => ({ path: f.webkitRelativePath || f.name, file: f }));
       }
 
       function escapeHtml(s) {
         return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       }
 
-      // Tabs
+      // Wire UI
       document.getElementById('tab-viewport').onclick = () => switchTab('viewport');
       document.getElementById('tab-code').onclick = () => switchTab('code');
       document.getElementById('tab-build').onclick = () => switchTab('build');
+      document.getElementById('btn-dismiss-err').onclick = () => showError('');
 
-      // Modes
+      document.querySelectorAll('[data-gizmo]').forEach((btn) => {
+        btn.onclick = () => setGizmo(btn.dataset.gizmo);
+      });
+      document.getElementById('btn-reset-xf').onclick = resetTransform;
+      document.getElementById('btn-reset-xf-top').onclick = resetTransform;
+
       document.querySelectorAll('[data-mode]').forEach((btn) => {
         btn.onclick = () => {
           state.mode = btn.dataset.mode;
@@ -802,7 +1202,6 @@ Esc               Quit</pre>
         };
       });
 
-      // Options
       document.getElementById('btn-grid').onclick = function () {
         state.grid = state.grid ? 0 : 1;
         this.classList.toggle('active', !!state.grid);
@@ -813,7 +1212,7 @@ Esc               Quit</pre>
         state.spin = !state.spin;
         this.classList.toggle('active', state.spin);
       };
-      document.getElementById('btn-reset').onclick = () => {
+      document.getElementById('btn-reset-cam').onclick = () => {
         state.yaw = 35; state.pitch = 22; state.zoom = 2.7;
         syncSliders();
         requestRender();
@@ -823,25 +1222,109 @@ Esc               Quit</pre>
       sPitch.oninput = () => { state.pitch = Number(sPitch.value); syncSliders(); requestRender(); };
       sZoom.oninput = () => { state.zoom = Number(sZoom.value) / 100; syncSliders(); requestRender(); };
 
-      // Pointer orbit
-      let dragging = false, lx = 0, ly = 0;
+      xfIds.forEach((id) => {
+        const el = document.getElementById(id);
+        el.addEventListener('input', () => {
+          const val = parseFloat(el.value);
+          if (!Number.isFinite(val)) return;
+          if (id.startsWith('s')) state[id] = Math.max(0.05, Math.min(10, val));
+          else state[id] = val;
+          requestRender();
+        });
+      });
+
+      // Interactive pointer: drag gizmo handle OR orbit camera
+      let dragMode = 'none'; // 'orbit' | 'gizmo'
+      let lx = 0, ly = 0;
+
       wrap.addEventListener('pointerdown', (e) => {
-        dragging = true; lx = e.clientX; ly = e.clientY;
+        lx = e.clientX; ly = e.clientY;
+        const hit = pickGizmoAxis(e.clientX, e.clientY);
+        if (hit !== 'none') {
+          dragMode = 'gizmo';
+          state.activeAxis = hit;
+          document.getElementById('hud-axis').textContent = hit.toUpperCase();
+        } else {
+          dragMode = 'orbit';
+          state.activeAxis = 'none';
+        }
         wrap.classList.add('dragging');
         wrap.setPointerCapture(e.pointerId);
-      });
-      wrap.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        const dx = e.clientX - lx, dy = e.clientY - ly;
-        lx = e.clientX; ly = e.clientY;
-        state.yaw += dx * 0.65;
-        if (state.yaw > 180) state.yaw -= 360;
-        if (state.yaw < -180) state.yaw += 360;
-        state.pitch = Math.max(-80, Math.min(80, state.pitch + dy * 0.55));
-        syncSliders();
         requestRender();
       });
-      wrap.addEventListener('pointerup', () => { dragging = false; wrap.classList.remove('dragging'); });
+
+      wrap.addEventListener('pointermove', (e) => {
+        if (dragMode === 'none') {
+          const hit = pickGizmoAxis(e.clientX, e.clientY);
+          if (hit !== state.hoverAxis) {
+            state.hoverAxis = hit;
+            document.getElementById('hud-axis').textContent = hit === 'none' ? 'None' : hit.toUpperCase();
+            wrap.classList.toggle('gizmo-hover', hit !== 'none');
+            requestRender();
+          }
+          return;
+        }
+        const dx = e.clientX - lx, dy = e.clientY - ly;
+        lx = e.clientX; ly = e.clientY;
+
+        if (dragMode === 'orbit') {
+          state.yaw += dx * 0.65;
+          if (state.yaw > 180) state.yaw -= 360;
+          if (state.yaw < -180) state.yaw += 360;
+          state.pitch = Math.max(-80, Math.min(80, state.pitch + dy * 0.55));
+          syncSliders();
+          requestRender();
+        } else if (dragMode === 'gizmo') {
+          const ax = state.activeAxis;
+          const origin = vAdd(state.center, [state.tx, state.ty, state.tz]);
+          const po = projectToClient(origin);
+          if (state.gizmo === 'rotate') {
+            const delta = (dx - dy * 0.6) * 0.85;
+            if (ax === 'x') state.rx += delta;
+            if (ax === 'y') state.ry += delta;
+            if (ax === 'z') state.rz += delta;
+          } else {
+            // Project drag delta along the selected screen-space axis vector
+            let screenDir = [1, -1];
+            if (ax !== 'all' && po) {
+              const dir = ax === 'x' ? [1, 0, 0] : (ax === 'y' ? [0, 1, 0] : [0, 0, 1]);
+              const pt = projectToClient(vAdd(origin, dir));
+              if (pt) {
+                const l = Math.hypot(pt.x - po.x, pt.y - po.y) || 1;
+                screenDir = [(pt.x - po.x) / l, (pt.y - po.y) / l];
+              }
+            }
+            const proj = dx * screenDir[0] + dy * screenDir[1];
+            if (state.gizmo === 'move') {
+              const step = proj * (state.radius * 0.0085);
+              if (ax === 'x') state.tx += step;
+              if (ax === 'y') state.ty += step;
+              if (ax === 'z') state.tz += step;
+            } else if (state.gizmo === 'scale') {
+              const delta = proj * 0.008;
+              if (ax === 'all') {
+                const u = Math.max(0.05, Math.min(6, state.sx + (dx - dy) * 0.006));
+                state.sx = state.sy = state.sz = u;
+              } else {
+                if (ax === 'x') state.sx = Math.max(0.05, Math.min(6, state.sx + delta));
+                if (ax === 'y') state.sy = Math.max(0.05, Math.min(6, state.sy + delta));
+                if (ax === 'z') state.sz = Math.max(0.05, Math.min(6, state.sz + delta));
+              }
+            }
+          }
+          syncTransformInputs();
+          requestRender();
+        }
+      });
+
+      wrap.addEventListener('pointerup', () => {
+        dragMode = 'none';
+        state.activeAxis = 'none';
+        wrap.classList.remove('dragging');
+        document.getElementById('hud-axis').textContent = state.hoverAxis === 'none' ? 'None' : state.hoverAxis.toUpperCase();
+        requestRender();
+      });
+
       wrap.addEventListener('wheel', (e) => {
         e.preventDefault();
         state.zoom = Math.max(1.2, Math.min(5.0, state.zoom + e.deltaY * 0.002));
@@ -849,21 +1332,52 @@ Esc               Quit</pre>
         requestRender();
       }, { passive: false });
 
-      // Upload & drag-drop
+      window.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT') return;
+        if (e.key === '1') setGizmo('none');
+        else if (e.key === '2') setGizmo('move');
+        else if (e.key === '3') setGizmo('rotate');
+        else if (e.key === '4') setGizmo('scale');
+        else if (e.key === '0') resetTransform();
+      });
+
+      // File & folder upload buttons + drop zone
       const fileInput = document.getElementById('file-input');
+      const folderInput = document.getElementById('folder-input');
+      const attachInput = document.getElementById('attach-input');
       const dropZone = document.getElementById('drop-zone');
+
       dropZone.onclick = () => fileInput.click();
       document.getElementById('btn-upload-top').onclick = () => fileInput.click();
-      fileInput.onchange = () => uploadFile(fileInput.files[0]);
+      document.getElementById('btn-pick-files').onclick = () => fileInput.click();
+      document.getElementById('btn-folder-top').onclick = () => folderInput.click();
+      document.getElementById('btn-pick-folder').onclick = () => folderInput.click();
+      document.getElementById('btn-attach-missing').onclick = () => attachInput.click();
+
+      fileInput.onchange = () => {
+        uploadEntries(Array.from(fileInput.files).map((f) => ({ path: f.name, file: f })), '');
+        fileInput.value = '';
+      };
+      folderInput.onchange = () => {
+        uploadEntries(Array.from(folderInput.files).map((f) => ({ path: f.webkitRelativePath || f.name, file: f })), '');
+        folderInput.value = '';
+      };
+      attachInput.onchange = () => {
+        uploadEntries(Array.from(attachInput.files).map((f) => ({ path: f.name, file: f })), state.pendingUploadGroup);
+        attachInput.value = '';
+      };
+
       dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag'); });
       dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
-      dropZone.addEventListener('drop', (e) => {
-        e.preventDefault(); dropZone.classList.remove('drag');
-        if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
+      dropZone.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('drag');
+        const entries = await collectDropEntries(e.dataTransfer);
+        await uploadEntries(entries, '');
       });
 
       setInterval(() => {
-        if (!state.spin || dragging || state.activeTab !== 'viewport') return;
+        if (!state.spin || dragMode !== 'none' || state.activeTab !== 'viewport') return;
         state.yaw += 1.6;
         if (state.yaw > 180) state.yaw -= 360;
         syncSliders();
@@ -872,6 +1386,7 @@ Esc               Quit</pre>
 
       (async function init() {
         syncSliders();
+        syncTransformInputs();
         await loadSources();
         await loadModels();
         await loadInfo();

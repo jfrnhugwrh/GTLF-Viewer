@@ -15,11 +15,32 @@ typedef struct {
 
 typedef struct {
     char name[128];
+    char mime_type[32];
+    int width;
+    int height;
+    int channels;
+    int is_embedded; /* 1 = GLB bufferView or data: URI, 0 = external file */
+    int wrap_s;      /* 10497=REPEAT, 33071=CLAMP_TO_EDGE, 33648=MIRRORED_REPEAT */
+    int wrap_t;
+    uint8_t *rgba;   /* width * height * 4 */
+} GltfTexture;
+
+typedef struct {
+    char name[128];
     float base_color[4];
     float emissive[3];
     float metallic;
     float roughness;
     int double_sided;
+    int alpha_mask;
+    float alpha_cutoff;
+
+    int base_color_texture;         /* index into scene->textures, -1 if none */
+    int metallic_roughness_texture; /* G = roughness, B = metallic */
+    int emissive_texture;
+    int normal_texture;
+    float uv_offset[2];
+    float uv_scale[2];
 } GltfMaterial;
 
 typedef struct {
@@ -30,6 +51,7 @@ typedef struct {
     int material_index; /* -1 for default */
     int has_normals;
     int has_colors;
+    int has_uvs;
 } GltfPrimitive;
 
 typedef struct {
@@ -53,6 +75,9 @@ typedef struct {
     char generator[128];
     char format[32]; /* "glTF 2.0" or "GLB 2.0" */
 
+    GltfTexture *textures;
+    size_t texture_count;
+
     GltfMaterial *materials;
     size_t material_count;
 
@@ -70,6 +95,8 @@ typedef struct {
     size_t total_vertices;
     size_t total_triangles;
     size_t total_primitives;
+    size_t missing_buffer_count;
+    char missing_buffers[256];
 } GltfScene;
 
 /* Loads a .gltf (JSON + external/base64 .bin) or binary .glb file. Returns 0 on success. */

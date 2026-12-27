@@ -19,7 +19,7 @@
 
 #define ASSETS_DIR  "assets"
 #define UPLOAD_DIR  "/tmp/gltf_uploads"
-#define MAX_UPLOAD  (24 * 1024 * 1024)
+#define MAX_UPLOAD  (48 * 1024 * 1024)
 #define MAX_HDR     16384
 
 static volatile sig_atomic_t g_running = 1;
@@ -47,6 +47,7 @@ static const char *ALLOWED_SOURCES[] = {
     "src/camera.c",
     "src/software_renderer.h",
     "src/software_renderer.c",
+    "src/stb_image_impl.c",
     "src/preview_server.c",
     "src/gen_samples.c",
     "src/test_gltf.c",
@@ -57,7 +58,7 @@ static const char *ALLOWED_SOURCES[] = {
 };
 
 typedef struct {
-    char name[256];
+    char name[512];
     GltfScene scene;
     int valid;
 } SceneCache;
@@ -173,14 +174,24 @@ static int query_param(const char *query, const char *key, char *out, size_t cap
 
 static int is_gltf_ext(const char *name) {
     size_t n = strlen(name);
-    if (n < 5) return 0;
-    const char *ext4 = name + n - 4;
-    if (strcasecmp(ext4, ".glb") == 0) return 1;
+    if (n >= 4 && strcasecmp(name + n - 4, ".glb") == 0) return 1;
     if (n >= 5 && strcasecmp(name + n - 5, ".gltf") == 0) return 1;
     return 0;
 }
 
-static void sanitize_filename(const char *in, char *out, size_t cap) {
+static int is_allowed_asset_ext(const char *name) {
+    size_t n = strlen(name);
+    if (is_gltf_ext(name)) return 1;
+    if (n >= 4 && strcasecmp(name + n - 4, ".bin") == 0) return 1;
+    if (n >= 4 && strcasecmp(name + n - 4, ".png") == 0) return 1;
+    if (n >= 4 && strcasecmp(name + n - 4, ".jpg") == 0) return 1;
+    if (n >= 5 && strcasecmp(name + n - 5, ".jpeg") == 0) return 1;
+    if (n >= 4 && strcasecmp(name + n - 4, ".bmp") == 0) return 1;
+    if (n >= 4 && strcasecmp(name + n - 4, ".tga") == 0) return 1;
+    return 0;
+}
+
+static void sanitize_token(const char *in, char *out, size_t cap) {
     size_t j = 0;
     for (size_t i = 0; in[i] && j + 1 < cap; ++i) {
         unsigned char c = (unsigned char)in[i];
@@ -188,22 +199,78 @@ static void sanitize_filename(const char *in, char *out, size_t cap) {
         else if (c == ' ') out[j++] = '_';
     }
     out[j] = '\0';
-    if (j == 0) snprintf(out, cap, "model.glb");
+}
+
+/* Sanitizes a relative path like "textures/albedo.png" while forbidding traversal */
+static int sanitize_relpath(const char *in, char *out, size_t cap) {
+    if (!in || !in[0]) return -1;
+    char tmp[512];
+    size_t j = 0;
+    for (size_t i = 0; in[i] && j + 1 < sizeof(tmp); ++i) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '\\') tmp[j++] = '/';
+        else if (isalnum(c) || c == '_' || c == '-' || c == '.' || c == '/') tmp[j++] = (char)c;
+        else if (c == ' ') tmp[j++] = '_';
+    }
+    tmp[j] = '\0';
+
+    /* Strip leading slashes */
+    const char *p = tmp;
+    while (*p == '/') p++;
+    if (!*p) return -1;
+
+    /* Reject ".." segments */
+    const char *seg = p;
+    while (*seg) {
+        const char *slash = strchr(seg, '/');
+        size_t slen = slash ? (size_t)(slash - seg) : strlen(seg);
+        if (slen == 2 && seg[0] == '.' && seg[1] == '.') return -1;
+        if (!slash) break;
+        seg = slash + 1;
+    }
+    snprintf(out, cap, "%s", p);
+    return 0;
+}
+
+static void mkdir_p(const char *path) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    for (size_t i = 1; i < len; ++i) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            mkdir(tmp, 0755);
+            tmp[i] = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
+static void ensure_parent_dirs(const char *filepath) {
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s", filepath);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = '\0';
+        mkdir_p(dir);
+    }
 }
 
 static int resolve_model_path(const char *name, char *out_path, size_t cap) {
-    if (!name || !name[0] || strstr(name, "..") || strchr(name, '/') || strchr(name, '\\')) return -1;
+    if (!name || !name[0] || strstr(name, "..") || name[0] == '/' || strchr(name, '\\')) return -1;
     if (!is_gltf_ext(name)) return -1;
     struct stat st;
-    snprintf(out_path, cap, "%s/%s", ASSETS_DIR, name);
-    if (stat(out_path, &st) == 0 && S_ISREG(st.st_mode)) return 0;
+    if (!strchr(name, '/')) {
+        snprintf(out_path, cap, "%s/%s", ASSETS_DIR, name);
+        if (stat(out_path, &st) == 0 && S_ISREG(st.st_mode)) return 0;
+    }
     snprintf(out_path, cap, "%s/%s", UPLOAD_DIR, name);
     if (stat(out_path, &st) == 0 && S_ISREG(st.st_mode)) return 0;
     return -1;
 }
 
-static const GltfScene *get_cached_scene(const char *name, char *err, size_t err_cap) {
-    if (g_cache.valid && strcmp(g_cache.name, name) == 0) {
+static const GltfScene *get_cached_scene(const char *name, int force_reload, char *err, size_t err_cap) {
+    if (!force_reload && g_cache.valid && strcmp(g_cache.name, name) == 0) {
         return &g_cache.scene;
     }
     char path[512];
@@ -222,21 +289,28 @@ static const GltfScene *get_cached_scene(const char *name, char *err, size_t err
     return &g_cache.scene;
 }
 
-static void append_dir_models(StrBuf *sb, const char *dir, int *first) {
+static void append_dir_models(StrBuf *sb, const char *dir, const char *prefix, int depth, int *first) {
+    if (depth > 2) return;
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
-        if (!is_gltf_ext(ent->d_name)) continue;
-        char fp[512];
+        char fp[512], logical[512];
         snprintf(fp, sizeof(fp), "%s/%s", dir, ent->d_name);
+        if (prefix[0]) snprintf(logical, sizeof(logical), "%s/%s", prefix, ent->d_name);
+        else snprintf(logical, sizeof(logical), "%s", ent->d_name);
         struct stat st;
-        if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (stat(fp, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode) && depth < 2) {
+            append_dir_models(sb, fp, logical, depth + 1, first);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || !is_gltf_ext(ent->d_name)) continue;
         if (!*first) sb_puts(sb, ",");
         *first = 0;
         sb_puts(sb, "{\"name\":");
-        sb_json_str(sb, ent->d_name);
+        sb_json_str(sb, logical);
         char num[64];
         snprintf(num, sizeof(num), ",\"size\":%lld}", (long long)st.st_size);
         sb_puts(sb, num);
@@ -248,15 +322,16 @@ static void handle_models(int fd) {
     StrBuf sb; sb_init(&sb);
     sb_puts(&sb, "[");
     int first = 1;
-    append_dir_models(&sb, ASSETS_DIR, &first);
-    append_dir_models(&sb, UPLOAD_DIR, &first);
+    append_dir_models(&sb, ASSETS_DIR, "", 2, &first);
+    append_dir_models(&sb, UPLOAD_DIR, "", 0, &first);
     sb_puts(&sb, "]");
     send_http(fd, 200, "OK", "application/json", sb.data, sb.len);
     sb_free(&sb);
 }
 
-static void emit_node_json(StrBuf *sb, const GltfScene *sc, int idx, int depth, int *first) {
-    if (depth > 32 || idx < 0 || (size_t)idx >= sc->node_count) return;
+static void emit_node_json(StrBuf *sb, const GltfScene *sc, int idx, int depth, uint8_t *visited, int *first) {
+    if (depth > 32 || idx < 0 || (size_t)idx >= sc->node_count || visited[idx]) return;
+    visited[idx] = 1;
     const GltfNode *n = &sc->nodes[idx];
     if (!*first) sb_puts(sb, ",");
     *first = 0;
@@ -266,54 +341,85 @@ static void emit_node_json(StrBuf *sb, const GltfScene *sc, int idx, int depth, 
     snprintf(tail, sizeof(tail), ",\"mesh\":%d,\"depth\":%d}", n->mesh_index, depth);
     sb_puts(sb, tail);
     for (size_t i = 0; i < n->child_count; ++i) {
-        emit_node_json(sb, sc, n->children[i], depth + 1, first);
+        emit_node_json(sb, sc, n->children[i], depth + 1, visited, first);
     }
 }
 
-static void handle_info(int fd, const char *query) {
-    char name[256];
+static void handle_info_or_validate(int fd, const char *query, int force_reload) {
+    char name[512];
     if (query_param(query, "model", name, sizeof(name)) != 0) {
         send_text(fd, 400, "Bad Request", "missing model parameter");
         return;
     }
-    char err[256];
-    const GltfScene *sc = get_cached_scene(name, err, sizeof(err));
+    char err[384];
+    const GltfScene *sc = get_cached_scene(name, force_reload, err, sizeof(err));
     if (!sc) {
-        send_text(fd, 404, "Not Found", err);
+        StrBuf sb; sb_init(&sb);
+        sb_puts(&sb, "{\"status\":\"error\",\"message\":");
+        sb_json_str(&sb, err);
+        sb_puts(&sb, "}");
+        send_http(fd, 400, "Bad Request", "application/json", sb.data, sb.len);
+        sb_free(&sb);
         return;
     }
 
     StrBuf sb; sb_init(&sb);
-    sb_puts(&sb, "{\"format\":");
+    sb_puts(&sb, "{\"status\":\"ok\",\"name\":");
+    sb_json_str(&sb, name);
+    sb_puts(&sb, ",\"format\":");
     sb_json_str(&sb, sc->format);
     sb_puts(&sb, ",\"version\":");
     sb_json_str(&sb, sc->version);
     sb_puts(&sb, ",\"generator\":");
     sb_json_str(&sb, sc->generator);
 
-    char stats[256];
+    char stats[320];
     snprintf(stats, sizeof(stats),
-             ",\"meshCount\":%zu,\"primitiveCount\":%zu,\"vertices\":%zu,\"triangles\":%zu,\"radius\":%.4f",
-             sc->mesh_count, sc->total_primitives, sc->total_vertices, sc->total_triangles, sc->radius);
+             ",\"meshCount\":%zu,\"primitiveCount\":%zu,\"vertices\":%zu,\"triangles\":%zu,"
+             "\"radius\":%.4f,\"center\":[%.4f,%.4f,%.4f]",
+             sc->mesh_count, sc->total_primitives, sc->total_vertices, sc->total_triangles,
+             sc->radius, sc->center.x, sc->center.y, sc->center.z);
     sb_puts(&sb, stats);
 
-    sb_puts(&sb, ",\"materials\":[");
+    sb_puts(&sb, ",\"textures\":[");
+    for (size_t i = 0; i < sc->texture_count; ++i) {
+        const GltfTexture *t = &sc->textures[i];
+        if (i) sb_puts(&sb, ",");
+        sb_puts(&sb, "{\"index\":");
+        char tb[256];
+        snprintf(tb, sizeof(tb), "%zu,\"name\":", i);
+        sb_puts(&sb, tb);
+        sb_json_str(&sb, t->name);
+        sb_puts(&sb, ",\"mime\":");
+        sb_json_str(&sb, t->mime_type[0] ? t->mime_type : "image/unknown");
+        snprintf(tb, sizeof(tb), ",\"width\":%d,\"height\":%d,\"embedded\":%d,\"loaded\":%d}",
+                 t->width, t->height, t->is_embedded, t->rgba ? 1 : 0);
+        sb_puts(&sb, tb);
+    }
+    sb_puts(&sb, "],\"materials\":[");
     for (size_t i = 0; i < sc->material_count; ++i) {
         const GltfMaterial *m = &sc->materials[i];
         if (i) sb_puts(&sb, ",");
         sb_puts(&sb, "{\"name\":");
         sb_json_str(&sb, m->name);
-        char mb[160];
+        char mb[192];
         snprintf(mb, sizeof(mb),
-                 ",\"color\":[%.3f,%.3f,%.3f,%.3f],\"metallic\":%.3f,\"roughness\":%.3f}",
+                 ",\"color\":[%.3f,%.3f,%.3f,%.3f],\"metallic\":%.3f,\"roughness\":%.3f,\"baseColorTexture\":%d}",
                  m->base_color[0], m->base_color[1], m->base_color[2], m->base_color[3],
-                 m->metallic, m->roughness);
+                 m->metallic, m->roughness, m->base_color_texture);
         sb_puts(&sb, mb);
     }
     sb_puts(&sb, "],\"nodes\":[");
     int first = 1;
-    for (size_t i = 0; i < sc->node_count; ++i) {
-        if (sc->nodes[i].parent_index == -1) emit_node_json(&sb, sc, (int)i, 0, &first);
+    uint8_t *visited = sc->node_count ? (uint8_t *)calloc(sc->node_count, 1) : NULL;
+    if (visited) {
+        for (size_t i = 0; i < sc->node_count; ++i) {
+            if (sc->nodes[i].parent_index == -1) emit_node_json(&sb, sc, (int)i, 0, visited, &first);
+        }
+        for (size_t i = 0; i < sc->node_count; ++i) {
+            if (!visited[i]) emit_node_json(&sb, sc, (int)i, 0, visited, &first);
+        }
+        free(visited);
     }
     sb_puts(&sb, "]}");
 
@@ -321,14 +427,43 @@ static void handle_info(int fd, const char *query) {
     sb_free(&sb);
 }
 
+static void handle_texture(int fd, const char *query) {
+    char name[512], idx_s[32];
+    if (query_param(query, "model", name, sizeof(name)) != 0 ||
+        query_param(query, "index", idx_s, sizeof(idx_s)) != 0) {
+        send_text(fd, 400, "Bad Request", "missing model or index");
+        return;
+    }
+    char err[256];
+    const GltfScene *sc = get_cached_scene(name, 0, err, sizeof(err));
+    if (!sc) {
+        send_text(fd, 404, "Not Found", err);
+        return;
+    }
+    int tidx = atoi(idx_s);
+    if (tidx < 0 || (size_t)tidx >= sc->texture_count || !sc->textures[tidx].rgba) {
+        send_text(fd, 404, "Not Found", "texture not found");
+        return;
+    }
+    const GltfTexture *t = &sc->textures[tidx];
+    uint8_t *bmp = NULL;
+    size_t bmp_sz = 0;
+    if (sw_encode_rgba_bmp(t->rgba, t->width, t->height, &bmp, &bmp_sz) != 0) {
+        send_text(fd, 500, "Internal Server Error", "failed to encode texture BMP");
+        return;
+    }
+    send_http(fd, 200, "OK", "image/bmp", bmp, bmp_sz);
+    free(bmp);
+}
+
 static void handle_render(int fd, const char *query) {
-    char name[256], tmp[64];
+    char name[512], tmp[64];
     if (query_param(query, "model", name, sizeof(name)) != 0) {
         send_text(fd, 400, "Bad Request", "missing model parameter");
         return;
     }
     char err[256];
-    const GltfScene *sc = get_cached_scene(name, err, sizeof(err));
+    const GltfScene *sc = get_cached_scene(name, 0, err, sizeof(err));
     if (!sc) {
         send_text(fd, 404, "Not Found", err);
         return;
@@ -337,6 +472,9 @@ static void handle_render(int fd, const char *query) {
     float yaw_deg = 35.0f, pitch_deg = 22.0f, zoom = 2.7f;
     int width = 720, height = 480, show_grid = 1;
     SwRenderMode mode = SW_MODE_PBR;
+    ModelTransform xf = model_transform_identity();
+    GizmoMode gizmo = GIZMO_NONE;
+    GizmoAxis axis = GIZMO_AXIS_NONE;
 
     if (query_param(query, "yaw", tmp, sizeof(tmp)) == 0) yaw_deg = (float)atof(tmp);
     if (query_param(query, "pitch", tmp, sizeof(tmp)) == 0) pitch_deg = (float)atof(tmp);
@@ -344,6 +482,28 @@ static void handle_render(int fd, const char *query) {
     if (query_param(query, "w", tmp, sizeof(tmp)) == 0) width = atoi(tmp);
     if (query_param(query, "h", tmp, sizeof(tmp)) == 0) height = atoi(tmp);
     if (query_param(query, "grid", tmp, sizeof(tmp)) == 0) show_grid = atoi(tmp) ? 1 : 0;
+
+    if (query_param(query, "tx", tmp, sizeof(tmp)) == 0) xf.position.x = (float)atof(tmp);
+    if (query_param(query, "ty", tmp, sizeof(tmp)) == 0) xf.position.y = (float)atof(tmp);
+    if (query_param(query, "tz", tmp, sizeof(tmp)) == 0) xf.position.z = (float)atof(tmp);
+    if (query_param(query, "rx", tmp, sizeof(tmp)) == 0) xf.rotation.x = (float)atof(tmp);
+    if (query_param(query, "ry", tmp, sizeof(tmp)) == 0) xf.rotation.y = (float)atof(tmp);
+    if (query_param(query, "rz", tmp, sizeof(tmp)) == 0) xf.rotation.z = (float)atof(tmp);
+    if (query_param(query, "sx", tmp, sizeof(tmp)) == 0) xf.scale.x = (float)atof(tmp);
+    if (query_param(query, "sy", tmp, sizeof(tmp)) == 0) xf.scale.y = (float)atof(tmp);
+    if (query_param(query, "sz", tmp, sizeof(tmp)) == 0) xf.scale.z = (float)atof(tmp);
+
+    if (query_param(query, "gizmo", tmp, sizeof(tmp)) == 0) {
+        if (strcmp(tmp, "move") == 0) gizmo = GIZMO_MOVE;
+        else if (strcmp(tmp, "rotate") == 0) gizmo = GIZMO_ROTATE;
+        else if (strcmp(tmp, "scale") == 0) gizmo = GIZMO_SCALE;
+    }
+    if (query_param(query, "axis", tmp, sizeof(tmp)) == 0) {
+        if (strcmp(tmp, "x") == 0) axis = GIZMO_AXIS_X;
+        else if (strcmp(tmp, "y") == 0) axis = GIZMO_AXIS_Y;
+        else if (strcmp(tmp, "z") == 0) axis = GIZMO_AXIS_Z;
+        else if (strcmp(tmp, "all") == 0) axis = GIZMO_AXIS_ALL;
+    }
     if (query_param(query, "mode", tmp, sizeof(tmp)) == 0) {
         if (strcmp(tmp, "wireframe") == 0) mode = SW_MODE_WIREFRAME;
         else if (strcmp(tmp, "normals") == 0) mode = SW_MODE_NORMALS;
@@ -358,7 +518,7 @@ static void handle_render(int fd, const char *query) {
 
     uint8_t *bmp = NULL;
     size_t bmp_sz = 0;
-    if (sw_render_scene_bmp(sc, &cam, width, height, mode, show_grid, &bmp, &bmp_sz) != 0) {
+    if (sw_render_scene_bmp(sc, &cam, width, height, mode, show_grid, xf, gizmo, axis, &bmp, &bmp_sz) != 0) {
         send_text(fd, 500, "Internal Server Error", "software rasterizer failed");
         return;
     }
@@ -416,17 +576,51 @@ static void handle_upload(int fd, const char *query, const uint8_t *body, size_t
         send_text(fd, 400, "Bad Request", "empty upload body");
         return;
     }
+
+    char raw_group[128] = "";
+    char raw_path[512] = "";
     char raw_name[256] = "uploaded.glb";
+    char defer_s[16] = "";
+    query_param(query, "group", raw_group, sizeof(raw_group));
+    query_param(query, "path", raw_path, sizeof(raw_path));
     query_param(query, "name", raw_name, sizeof(raw_name));
-    char safe[256];
-    sanitize_filename(raw_name, safe, sizeof(safe));
-    if (!is_gltf_ext(safe)) {
-        send_text(fd, 400, "Bad Request", "file must end in .gltf or .glb");
-        return;
+    query_param(query, "defer", defer_s, sizeof(defer_s));
+
+    int is_group = (raw_group[0] != '\0');
+    int defer = (defer_s[0] == '1');
+
+    char logical_name[512];
+    char out_path[768];
+    mkdir_p(UPLOAD_DIR);
+
+    if (is_group) {
+        char safe_group[128];
+        sanitize_token(raw_group, safe_group, sizeof(safe_group));
+        if (!safe_group[0]) snprintf(safe_group, sizeof(safe_group), "session");
+
+        char safe_rel[384];
+        if (sanitize_relpath(raw_path[0] ? raw_path : raw_name, safe_rel, sizeof(safe_rel)) != 0) {
+            send_text(fd, 400, "Bad Request", "invalid relative upload path");
+            return;
+        }
+        if (!is_allowed_asset_ext(safe_rel)) {
+            send_text(fd, 400, "Bad Request", "unsupported file extension");
+            return;
+        }
+        snprintf(logical_name, sizeof(logical_name), "%s/%s", safe_group, safe_rel);
+        snprintf(out_path, sizeof(out_path), "%s/%s", UPLOAD_DIR, logical_name);
+    } else {
+        char safe[256];
+        sanitize_token(raw_name, safe, sizeof(safe));
+        if (!safe[0] || !is_allowed_asset_ext(safe)) {
+            send_text(fd, 400, "Bad Request", "file must be .gltf, .glb, .bin, or image");
+            return;
+        }
+        snprintf(logical_name, sizeof(logical_name), "%s", safe);
+        snprintf(out_path, sizeof(out_path), "%s/%s", UPLOAD_DIR, logical_name);
     }
-    mkdir(UPLOAD_DIR, 0755);
-    char out_path[512];
-    snprintf(out_path, sizeof(out_path), "%s/%s", UPLOAD_DIR, safe);
+
+    ensure_parent_dirs(out_path);
     FILE *fp = fopen(out_path, "wb");
     if (!fp) {
         send_text(fd, 500, "Internal Server Error", "failed to save uploaded file");
@@ -435,22 +629,49 @@ static void handle_upload(int fd, const char *query, const uint8_t *body, size_t
     fwrite(body, 1, body_len, fp);
     fclose(fp);
 
-    /* Validate immediately using the real pure C glTF loader */
+    /* Companion .bin/texture files or deferred multi-file batch uploads return immediately */
+    if (defer || !is_gltf_ext(logical_name)) {
+        if (g_cache.valid) {
+            gltf_free(&g_cache.scene);
+            g_cache.valid = 0;
+        }
+        StrBuf sb; sb_init(&sb);
+        sb_puts(&sb, "{\"status\":\"staged\",\"name\":");
+        sb_json_str(&sb, logical_name);
+        sb_puts(&sb, "}");
+        send_http(fd, 200, "OK", "application/json", sb.data, sb.len);
+        sb_free(&sb);
+        return;
+    }
+
+    /* Validate immediately for standalone uploads; keep .gltf staged if companion .bin is missing */
     GltfScene test;
-    char err[256];
+    char err[384];
     if (gltf_load_file(out_path, &test, err, sizeof(err)) != 0) {
+        if (strstr(err, "Missing external buffer") != NULL) {
+            StrBuf sb; sb_init(&sb);
+            sb_puts(&sb, "{\"status\":\"incomplete\",\"name\":");
+            sb_json_str(&sb, logical_name);
+            sb_puts(&sb, ",\"message\":");
+            sb_json_str(&sb, err);
+            sb_puts(&sb, "}");
+            send_http(fd, 200, "OK", "application/json", sb.data, sb.len);
+            sb_free(&sb);
+            return;
+        }
         unlink(out_path);
         send_text(fd, 400, "Bad Request", err[0] ? err : "invalid glTF/GLB file");
         return;
     }
+
     if (g_cache.valid) gltf_free(&g_cache.scene);
     g_cache.scene = test;
-    snprintf(g_cache.name, sizeof(g_cache.name), "%s", safe);
+    snprintf(g_cache.name, sizeof(g_cache.name), "%s", logical_name);
     g_cache.valid = 1;
 
     StrBuf sb; sb_init(&sb);
-    sb_puts(&sb, "{\"name\":");
-    sb_json_str(&sb, safe);
+    sb_puts(&sb, "{\"status\":\"ok\",\"name\":");
+    sb_json_str(&sb, logical_name);
     sb_puts(&sb, "}");
     send_http(fd, 200, "OK", "application/json", sb.data, sb.len);
     sb_free(&sb);
@@ -470,7 +691,7 @@ static size_t parse_content_length(const char *headers) {
 }
 
 static void handle_client(int fd) {
-    struct timeval tv = {5, 0};
+    struct timeval tv = {8, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     char hdr_buf[MAX_HDR];
@@ -507,7 +728,7 @@ static void handle_client(int fd) {
     size_t already = used - hdr_len;
     size_t content_len = parse_content_length(hdr_buf);
     if (content_len > MAX_UPLOAD) {
-        send_text(fd, 413, "Payload Too Large", "model exceeds 24 MB limit");
+        send_text(fd, 413, "Payload Too Large", "file exceeds 48 MB limit");
         return;
     }
 
@@ -539,7 +760,11 @@ static void handle_client(int fd) {
         } else if (strcmp(target, "/api/models") == 0) {
             handle_models(fd);
         } else if (strcmp(target, "/api/info") == 0) {
-            handle_info(fd, query);
+            handle_info_or_validate(fd, query, 0);
+        } else if (strcmp(target, "/api/validate") == 0) {
+            handle_info_or_validate(fd, query, 1);
+        } else if (strcmp(target, "/api/texture") == 0) {
+            handle_texture(fd, query);
         } else if (strcmp(target, "/api/render") == 0) {
             handle_render(fd, query);
         } else if (strcmp(target, "/api/sources") == 0) {
@@ -562,17 +787,14 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
-    mkdir(UPLOAD_DIR, 0755);
+    mkdir_p(UPLOAD_DIR);
 
     const char *port_env = getenv("PORT");
     int port = port_env ? atoi(port_env) : 3000;
     if (port <= 0 || port > 65535) port = 3000;
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv < 0) {
-        perror("socket");
-        return 1;
-    }
+    if (srv < 0) { perror("socket"); return 1; }
     int opt = 1;
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 

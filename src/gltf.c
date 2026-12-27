@@ -2,7 +2,9 @@
 
 #include "base64.h"
 #include "json.h"
+#include "stb_image.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,12 @@
 #define GLTF_COMP_USHORT 5123
 #define GLTF_COMP_UINT   5125
 #define GLTF_COMP_FLOAT  5126
+
+#define GLTF_MODE_TRIANGLES      4
+#define GLTF_MODE_TRIANGLE_STRIP 5
+#define GLTF_MODE_TRIANGLE_FAN   6
+
+#define GLTF_WRAP_REPEAT 10497
 
 typedef struct {
     uint8_t *data;
@@ -34,9 +42,25 @@ typedef struct {
     int buffer_view;
     size_t byte_offset;
     int component_type;
+    int normalized;
     size_t count;
     int num_components;
 } Accessor;
+
+typedef struct {
+    char name[128];
+    char mime_type[32];
+    int width;
+    int height;
+    int channels;
+    int is_embedded;
+    uint8_t *rgba;
+} DecodedImage;
+
+typedef struct {
+    int wrap_s;
+    int wrap_t;
+} SamplerInfo;
 
 static void set_err(char *buf, size_t cap, const char *msg) {
     if (buf && cap > 0) snprintf(buf, cap, "%s", msg);
@@ -48,6 +72,34 @@ static void copy_name(char *dst, size_t cap, const char *src, const char *fallba
     } else {
         snprintf(dst, cap, "%s_%zu", fallback, idx);
     }
+}
+
+static void decode_uri_path(const char *src, char *dst, size_t cap) {
+    size_t j = 0;
+    for (size_t i = 0; src && src[i] && j + 1 < cap; ++i) {
+        if (src[i] == '%' && isxdigit((unsigned char)src[i + 1]) && isxdigit((unsigned char)src[i + 2])) {
+            char hex[3] = {src[i + 1], src[i + 2], '\0'};
+            dst[j++] = (char)strtol(hex, NULL, 16);
+            i += 2;
+        } else if (src[i] == '\\') {
+            dst[j++] = '/';
+        } else {
+            dst[j++] = src[i];
+        }
+    }
+    dst[j] = '\0';
+}
+
+static int has_parent_traversal(const char *path) {
+    if (!path || path[0] == '/') return 1;
+    const char *p = path;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' && (p[2] == '/' || p[2] == '\0')) return 1;
+        const char *slash = strchr(p, '/');
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return 0;
 }
 
 static uint8_t *read_entire_file(const char *path, size_t *out_size) {
@@ -117,8 +169,7 @@ static const uint8_t *accessor_elem_ptr(
     const Accessor *acc,
     size_t index,
     const BufferView *views, size_t view_count,
-    const RawBuffer *bufs, size_t buf_count,
-    size_t *out_elem_size
+    const RawBuffer *bufs, size_t buf_count
 ) {
     if (!acc || acc->buffer_view < 0 || (size_t)acc->buffer_view >= view_count) return NULL;
     if (index >= acc->count) return NULL;
@@ -133,8 +184,6 @@ static const uint8_t *accessor_elem_ptr(
     size_t stride = bv->byte_stride ? bv->byte_stride : elem_size;
     size_t offset = bv->byte_offset + acc->byte_offset + index * stride;
     if (offset > rb->size || elem_size > rb->size - offset) return NULL;
-
-    if (out_elem_size) *out_elem_size = elem_size;
     return rb->data + offset;
 }
 
@@ -143,22 +192,39 @@ static int read_accessor_float(
     const BufferView *views, size_t view_count,
     const RawBuffer *bufs, size_t buf_count
 ) {
-    size_t esz = 0;
-    const uint8_t *ptr = accessor_elem_ptr(acc, idx, views, view_count, bufs, buf_count, &esz);
+    const uint8_t *ptr = accessor_elem_ptr(acc, idx, views, view_count, bufs, buf_count);
     if (!ptr) return -1;
     int n = acc->num_components < max_comps ? acc->num_components : max_comps;
     if (acc->component_type == GLTF_COMP_FLOAT) {
         memcpy(out, ptr, (size_t)n * sizeof(float));
         return 0;
     }
+    if (acc->component_type == GLTF_COMP_BYTE) {
+        const int8_t *sp = (const int8_t *)ptr;
+        for (int i = 0; i < n; ++i) {
+            float v = (float)sp[i];
+            out[i] = acc->normalized ? clampf(v / 127.0f, -1.0f, 1.0f) : v;
+        }
+        return 0;
+    }
     if (acc->component_type == GLTF_COMP_UBYTE) {
-        for (int i = 0; i < n; ++i) out[i] = (float)ptr[i] / 255.0f;
+        for (int i = 0; i < n; ++i) {
+            float v = (float)ptr[i];
+            out[i] = acc->normalized ? (v / 255.0f) : v;
+        }
+        return 0;
+    }
+    if (acc->component_type == GLTF_COMP_SHORT) {
+        for (int i = 0; i < n; ++i) {
+            int16_t sv = (int16_t)((uint16_t)ptr[i * 2] | ((uint16_t)ptr[i * 2 + 1] << 8));
+            out[i] = acc->normalized ? clampf((float)sv / 32767.0f, -1.0f, 1.0f) : (float)sv;
+        }
         return 0;
     }
     if (acc->component_type == GLTF_COMP_USHORT) {
         for (int i = 0; i < n; ++i) {
-            uint16_t v = (uint16_t)(ptr[i * 2] | (ptr[i * 2 + 1] << 8));
-            out[i] = (float)v / 65535.0f;
+            uint16_t uv = (uint16_t)(ptr[i * 2] | (ptr[i * 2 + 1] << 8));
+            out[i] = acc->normalized ? ((float)uv / 65535.0f) : (float)uv;
         }
         return 0;
     }
@@ -170,7 +236,7 @@ static int read_accessor_index(
     const BufferView *views, size_t view_count,
     const RawBuffer *bufs, size_t buf_count
 ) {
-    const uint8_t *ptr = accessor_elem_ptr(acc, idx, views, view_count, bufs, buf_count, NULL);
+    const uint8_t *ptr = accessor_elem_ptr(acc, idx, views, view_count, bufs, buf_count);
     if (!ptr) return -1;
     switch (acc->component_type) {
         case GLTF_COMP_UBYTE:
@@ -184,6 +250,18 @@ static int read_accessor_index(
             return 0;
         default:
             return -1;
+    }
+}
+
+static void detect_mime_from_bytes(const uint8_t *data, size_t len, char *out, size_t cap) {
+    if (len >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
+        snprintf(out, cap, "image/png");
+    } else if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
+        snprintf(out, cap, "image/jpeg");
+    } else if (len >= 2 && data[0] == 'B' && data[1] == 'M') {
+        snprintf(out, cap, "image/bmp");
+    } else {
+        snprintf(out, cap, "image/unknown");
     }
 }
 
@@ -216,12 +294,14 @@ static void compute_flat_normals(GltfPrimitive *prim) {
     }
 }
 
-static void propagate_world_matrices(GltfScene *scene, int idx, Mat4 parent_world, int depth) {
+static void propagate_world_matrices(GltfScene *scene, int idx, Mat4 parent_world, uint8_t *visited, int depth) {
     if (depth > 64 || idx < 0 || (size_t)idx >= scene->node_count) return;
+    if (visited[idx]) return;
+    visited[idx] = 1;
     GltfNode *node = &scene->nodes[idx];
     node->world_matrix = mat4_mul(parent_world, node->local_matrix);
     for (size_t i = 0; i < node->child_count; ++i) {
-        propagate_world_matrices(scene, node->children[i], node->world_matrix, depth + 1);
+        propagate_world_matrices(scene, node->children[i], node->world_matrix, visited, depth + 1);
     }
 }
 
@@ -276,6 +356,61 @@ static void compute_bounds(GltfScene *scene) {
     scene->total_primitives = total_prims;
 }
 
+static uint32_t *convert_indices_to_triangles(const uint32_t *src, size_t count, int mode, size_t *out_count) {
+    *out_count = 0;
+    if (!src || count < 3) return NULL;
+    if (mode == GLTF_MODE_TRIANGLES) {
+        size_t n = (count / 3) * 3;
+        uint32_t *out = (uint32_t *)malloc(n * sizeof(uint32_t));
+        if (!out) return NULL;
+        memcpy(out, src, n * sizeof(uint32_t));
+        *out_count = n;
+        return out;
+    }
+    if (mode == GLTF_MODE_TRIANGLE_STRIP) {
+        size_t tris = count - 2;
+        uint32_t *out = (uint32_t *)malloc(tris * 3 * sizeof(uint32_t));
+        if (!out) return NULL;
+        for (size_t i = 0; i < tris; ++i) {
+            if (i % 2 == 0) {
+                out[i * 3 + 0] = src[i];
+                out[i * 3 + 1] = src[i + 1];
+                out[i * 3 + 2] = src[i + 2];
+            } else {
+                out[i * 3 + 0] = src[i + 1];
+                out[i * 3 + 1] = src[i];
+                out[i * 3 + 2] = src[i + 2];
+            }
+        }
+        *out_count = tris * 3;
+        return out;
+    }
+    if (mode == GLTF_MODE_TRIANGLE_FAN) {
+        size_t tris = count - 2;
+        uint32_t *out = (uint32_t *)malloc(tris * 3 * sizeof(uint32_t));
+        if (!out) return NULL;
+        for (size_t i = 0; i < tris; ++i) {
+            out[i * 3 + 0] = src[0];
+            out[i * 3 + 1] = src[i + 1];
+            out[i * 3 + 2] = src[i + 2];
+        }
+        *out_count = tris * 3;
+        return out;
+    }
+    return NULL;
+}
+
+static void record_missing_buffer(GltfScene *scene, const char *uri) {
+    if (!uri || !uri[0]) return;
+    scene->missing_buffer_count++;
+    size_t cur = strlen(scene->missing_buffers);
+    if (cur == 0) {
+        snprintf(scene->missing_buffers, sizeof(scene->missing_buffers), "%s", uri);
+    } else if (cur + strlen(uri) + 3 < sizeof(scene->missing_buffers)) {
+        snprintf(scene->missing_buffers + cur, sizeof(scene->missing_buffers) - cur, ", %s", uri);
+    }
+}
+
 int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t err_cap) {
     if (!path || !out_scene) {
         set_err(err_buf, err_cap, "invalid arguments");
@@ -310,7 +445,7 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
             uint32_t chunk_len = read_u32_le(file_bytes + off);
             uint32_t chunk_type = read_u32_le(file_bytes + off + 4);
             off += 8;
-            if (off + chunk_len > total_len) break;
+            if (chunk_len > total_len - off) break;
             if (chunk_type == GLB_CHUNK_JSON && !json_src) {
                 json_src = (const char *)(file_bytes + off);
                 json_len = chunk_len;
@@ -349,7 +484,7 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
     char base_dir[512];
     get_dirname(path, base_dir, sizeof(base_dir));
 
-    /* Load buffers */
+    /* Load buffers (external .bin, embedded base64 data: URI, or GLB BIN chunk) */
     RawBuffer *bufs = NULL;
     size_t buf_count = 0;
     const JsonValue *jbufs = json_get(root, "buffers");
@@ -359,7 +494,7 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
         for (size_t i = 0; i < buf_count; ++i) {
             const JsonValue *jb = jbufs->as.array.items[i];
             const char *uri = json_as_string(json_get(jb, "uri"), NULL);
-            if (!uri) {
+            if (!uri || uri[0] == '\0') {
                 if (i == 0 && glb_bin) {
                     bufs[i].data = (uint8_t *)malloc(glb_bin_len);
                     if (bufs[i].data) {
@@ -378,12 +513,27 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
                     }
                 }
             } else {
-                if (strstr(uri, "..") == NULL) {
+                char decoded_uri[512];
+                decode_uri_path(uri, decoded_uri, sizeof(decoded_uri));
+                if (!has_parent_traversal(decoded_uri)) {
                     char full_path[1024];
-                    snprintf(full_path, sizeof(full_path), "%s/%s", base_dir, uri);
+                    snprintf(full_path, sizeof(full_path), "%s/%s", base_dir, decoded_uri);
                     bufs[i].data = read_entire_file(full_path, &bufs[i].size);
+                    if (!bufs[i].data) {
+                        record_missing_buffer(out_scene, decoded_uri);
+                    }
+                } else {
+                    record_missing_buffer(out_scene, decoded_uri);
                 }
             }
+        }
+    } else if (glb_bin) {
+        buf_count = 1;
+        bufs = (RawBuffer *)calloc(1, sizeof(RawBuffer));
+        bufs[0].data = (uint8_t *)malloc(glb_bin_len);
+        if (bufs[0].data) {
+            memcpy(bufs[0].data, glb_bin, glb_bin_len);
+            bufs[0].size = glb_bin_len;
         }
     }
 
@@ -415,10 +565,132 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
             accs[i].buffer_view = json_as_int(json_get(ja, "bufferView"), -1);
             accs[i].byte_offset = (size_t)json_as_number(json_get(ja, "byteOffset"), 0.0);
             accs[i].component_type = json_as_int(json_get(ja, "componentType"), 0);
+            accs[i].normalized = json_as_bool(json_get(ja, "normalized"), 0);
             accs[i].count = (size_t)json_as_number(json_get(ja, "count"), 0.0);
             accs[i].num_components = accessor_type_count(json_as_string(json_get(ja, "type"), NULL));
         }
     }
+
+    /* Parse samplers */
+    SamplerInfo *samplers = NULL;
+    size_t sampler_count = 0;
+    const JsonValue *jsamp = json_get(root, "samplers");
+    if (jsamp && jsamp->type == JSON_ARRAY && jsamp->as.array.count > 0) {
+        sampler_count = jsamp->as.array.count;
+        samplers = (SamplerInfo *)calloc(sampler_count, sizeof(SamplerInfo));
+        for (size_t i = 0; i < sampler_count; ++i) {
+            const JsonValue *js = jsamp->as.array.items[i];
+            samplers[i].wrap_s = json_as_int(json_get(js, "wrapS"), GLTF_WRAP_REPEAT);
+            samplers[i].wrap_t = json_as_int(json_get(js, "wrapT"), GLTF_WRAP_REPEAT);
+        }
+    }
+
+    /* Decode images (embedded GLB bufferView, base64 data URI, or external file) */
+    DecodedImage *images = NULL;
+    size_t image_count = 0;
+    const JsonValue *jimgs = json_get(root, "images");
+    if (jimgs && jimgs->type == JSON_ARRAY && jimgs->as.array.count > 0) {
+        image_count = jimgs->as.array.count;
+        images = (DecodedImage *)calloc(image_count, sizeof(DecodedImage));
+        for (size_t i = 0; i < image_count; ++i) {
+            const JsonValue *ji = jimgs->as.array.items[i];
+            DecodedImage *img = &images[i];
+            copy_name(img->name, sizeof(img->name), json_as_string(json_get(ji, "name"), NULL), "Image", i);
+            const char *mime = json_as_string(json_get(ji, "mimeType"), NULL);
+            if (mime) snprintf(img->mime_type, sizeof(img->mime_type), "%s", mime);
+
+            const uint8_t *raw_ptr = NULL;
+            size_t raw_len = 0;
+            uint8_t *owned_raw = NULL;
+
+            int bv_idx = json_as_int(json_get(ji, "bufferView"), -1);
+            const char *uri = json_as_string(json_get(ji, "uri"), NULL);
+
+            if (bv_idx >= 0 && (size_t)bv_idx < view_count) {
+                const BufferView *bv = &views[bv_idx];
+                if (bv->buffer >= 0 && (size_t)bv->buffer < buf_count && bufs[bv->buffer].data) {
+                    const RawBuffer *rb = &bufs[bv->buffer];
+                    if (bv->byte_offset <= rb->size && bv->byte_length <= rb->size - bv->byte_offset) {
+                        raw_ptr = rb->data + bv->byte_offset;
+                        raw_len = bv->byte_length;
+                        img->is_embedded = 1;
+                    }
+                }
+            } else if (uri && strncmp(uri, "data:", 5) == 0) {
+                const char *comma = strchr(uri, ',');
+                if (comma && base64_decode(comma + 1, strlen(comma + 1), &owned_raw, &raw_len) == 0) {
+                    raw_ptr = owned_raw;
+                    img->is_embedded = 1;
+                }
+            } else if (uri && uri[0] != '\0') {
+                char decoded_uri[512];
+                decode_uri_path(uri, decoded_uri, sizeof(decoded_uri));
+                if (!has_parent_traversal(decoded_uri)) {
+                    char full_path[1024];
+                    snprintf(full_path, sizeof(full_path), "%s/%s", base_dir, decoded_uri);
+                    owned_raw = read_entire_file(full_path, &raw_len);
+                    raw_ptr = owned_raw;
+                    img->is_embedded = 0;
+                }
+            }
+
+            if (raw_ptr && raw_len > 0 && raw_len <= (size_t)0x7FFFFFFF) {
+                if (img->mime_type[0] == '\0') {
+                    detect_mime_from_bytes(raw_ptr, raw_len, img->mime_type, sizeof(img->mime_type));
+                }
+                int w = 0, h = 0, comp = 0;
+                uint8_t *rgba = stbi_load_from_memory(raw_ptr, (int)raw_len, &w, &h, &comp, 4);
+                if (rgba && w > 0 && h > 0) {
+                    img->width = w;
+                    img->height = h;
+                    img->channels = comp;
+                    img->rgba = rgba;
+                }
+            }
+            free(owned_raw);
+        }
+    }
+
+    /* Build textures[] referencing decoded images + samplers */
+    const JsonValue *jtex = json_get(root, "textures");
+    if (jtex && jtex->type == JSON_ARRAY && jtex->as.array.count > 0) {
+        out_scene->texture_count = jtex->as.array.count;
+        out_scene->textures = (GltfTexture *)calloc(out_scene->texture_count, sizeof(GltfTexture));
+        for (size_t i = 0; i < out_scene->texture_count; ++i) {
+            const JsonValue *jt = jtex->as.array.items[i];
+            GltfTexture *tex = &out_scene->textures[i];
+            tex->wrap_s = GLTF_WRAP_REPEAT;
+            tex->wrap_t = GLTF_WRAP_REPEAT;
+            int src_idx = json_as_int(json_get(jt, "source"), -1);
+            int smp_idx = json_as_int(json_get(jt, "sampler"), -1);
+            const char *tname = json_as_string(json_get(jt, "name"), NULL);
+
+            if (smp_idx >= 0 && (size_t)smp_idx < sampler_count) {
+                tex->wrap_s = samplers[smp_idx].wrap_s;
+                tex->wrap_t = samplers[smp_idx].wrap_t;
+            }
+            if (src_idx >= 0 && (size_t)src_idx < image_count && images[src_idx].rgba) {
+                const DecodedImage *im = &images[src_idx];
+                copy_name(tex->name, sizeof(tex->name), tname ? tname : im->name, "Texture", i);
+                snprintf(tex->mime_type, sizeof(tex->mime_type), "%s", im->mime_type);
+                tex->width = im->width;
+                tex->height = im->height;
+                tex->channels = im->channels;
+                tex->is_embedded = im->is_embedded;
+                size_t bytes = (size_t)im->width * (size_t)im->height * 4;
+                tex->rgba = (uint8_t *)malloc(bytes);
+                if (tex->rgba) memcpy(tex->rgba, im->rgba, bytes);
+            } else {
+                copy_name(tex->name, sizeof(tex->name), tname, "Texture", i);
+            }
+        }
+    }
+
+    for (size_t i = 0; i < image_count; ++i) {
+        if (images[i].rgba) stbi_image_free(images[i].rgba);
+    }
+    free(images);
+    free(samplers);
 
     /* Parse materials */
     const JsonValue *jmats = json_get(root, "materials");
@@ -429,13 +701,24 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
             const JsonValue *jm = jmats->as.array.items[i];
             GltfMaterial *mat = &out_scene->materials[i];
             copy_name(mat->name, sizeof(mat->name), json_as_string(json_get(jm, "name"), NULL), "Material", i);
-            mat->base_color[0] = 0.8f;
-            mat->base_color[1] = 0.8f;
-            mat->base_color[2] = 0.8f;
+            mat->base_color[0] = 1.0f;
+            mat->base_color[1] = 1.0f;
+            mat->base_color[2] = 1.0f;
             mat->base_color[3] = 1.0f;
             mat->metallic = 0.0f;
             mat->roughness = 0.6f;
             mat->double_sided = json_as_bool(json_get(jm, "doubleSided"), 0);
+            mat->alpha_cutoff = (float)json_as_number(json_get(jm, "alphaCutoff"), 0.5);
+            const char *amode = json_as_string(json_get(jm, "alphaMode"), "OPAQUE");
+            mat->alpha_mask = (strcmp(amode, "MASK") == 0) ? 1 : 0;
+            mat->base_color_texture = -1;
+            mat->metallic_roughness_texture = -1;
+            mat->emissive_texture = -1;
+            mat->normal_texture = -1;
+            mat->uv_offset[0] = 0.0f;
+            mat->uv_offset[1] = 0.0f;
+            mat->uv_scale[0] = 1.0f;
+            mat->uv_scale[1] = 1.0f;
 
             const JsonValue *pbr = json_get(jm, "pbrMetallicRoughness");
             if (pbr && pbr->type == JSON_OBJECT) {
@@ -445,13 +728,56 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
                         mat->base_color[k] = (float)json_as_number(bc->as.array.items[k], 1.0);
                     }
                 }
-                mat->metallic = clampf((float)json_as_number(json_get(pbr, "metallicFactor"), 0.0), 0.0f, 1.0f);
-                mat->roughness = clampf((float)json_as_number(json_get(pbr, "roughnessFactor"), 0.6), 0.04f, 1.0f);
+                mat->metallic = clampf((float)json_as_number(json_get(pbr, "metallicFactor"), 1.0), 0.0f, 1.0f);
+                mat->roughness = clampf((float)json_as_number(json_get(pbr, "roughnessFactor"), 1.0), 0.04f, 1.0f);
+
+                const JsonValue *bct = json_get(pbr, "baseColorTexture");
+                if (bct && bct->type == JSON_OBJECT) {
+                    int tidx = json_as_int(json_get(bct, "index"), -1);
+                    if (tidx >= 0 && (size_t)tidx < out_scene->texture_count && out_scene->textures[tidx].rgba) {
+                        mat->base_color_texture = tidx;
+                    }
+                    const JsonValue *ext = json_get(bct, "extensions");
+                    const JsonValue *tt = json_get(ext, "KHR_texture_transform");
+                    if (tt && tt->type == JSON_OBJECT) {
+                        const JsonValue *off = json_get(tt, "offset");
+                        const JsonValue *scl = json_get(tt, "scale");
+                        if (off && off->type == JSON_ARRAY && off->as.array.count >= 2) {
+                            mat->uv_offset[0] = (float)json_as_number(off->as.array.items[0], 0.0);
+                            mat->uv_offset[1] = (float)json_as_number(off->as.array.items[1], 0.0);
+                        }
+                        if (scl && scl->type == JSON_ARRAY && scl->as.array.count >= 2) {
+                            mat->uv_scale[0] = (float)json_as_number(scl->as.array.items[0], 1.0);
+                            mat->uv_scale[1] = (float)json_as_number(scl->as.array.items[1], 1.0);
+                        }
+                    }
+                }
+                const JsonValue *mrt = json_get(pbr, "metallicRoughnessTexture");
+                if (mrt && mrt->type == JSON_OBJECT) {
+                    int tidx = json_as_int(json_get(mrt, "index"), -1);
+                    if (tidx >= 0 && (size_t)tidx < out_scene->texture_count && out_scene->textures[tidx].rgba) {
+                        mat->metallic_roughness_texture = tidx;
+                    }
+                }
             }
             const JsonValue *em = json_get(jm, "emissiveFactor");
             if (em && em->type == JSON_ARRAY && em->as.array.count >= 3) {
                 for (int k = 0; k < 3; ++k) {
                     mat->emissive[k] = (float)json_as_number(em->as.array.items[k], 0.0);
+                }
+            }
+            const JsonValue *emt = json_get(jm, "emissiveTexture");
+            if (emt && emt->type == JSON_OBJECT) {
+                int tidx = json_as_int(json_get(emt, "index"), -1);
+                if (tidx >= 0 && (size_t)tidx < out_scene->texture_count && out_scene->textures[tidx].rgba) {
+                    mat->emissive_texture = tidx;
+                }
+            }
+            const JsonValue *nt = json_get(jm, "normalTexture");
+            if (nt && nt->type == JSON_OBJECT) {
+                int tidx = json_as_int(json_get(nt, "index"), -1);
+                if (tidx >= 0 && (size_t)tidx < out_scene->texture_count && out_scene->textures[tidx].rgba) {
+                    mat->normal_texture = tidx;
                 }
             }
         }
@@ -477,6 +803,11 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
                 GltfPrimitive *prim = &mesh->primitives[pi];
                 prim->material_index = json_as_int(json_get(jp, "material"), -1);
 
+                int pmode = json_as_int(json_get(jp, "mode"), GLTF_MODE_TRIANGLES);
+                if (pmode != GLTF_MODE_TRIANGLES && pmode != GLTF_MODE_TRIANGLE_STRIP && pmode != GLTF_MODE_TRIANGLE_FAN) {
+                    continue;
+                }
+
                 const JsonValue *attrs = json_get(jp, "attributes");
                 if (!attrs || attrs->type != JSON_OBJECT) continue;
 
@@ -489,6 +820,9 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
                 if (pos_idx < 0 || (size_t)pos_idx >= acc_count) continue;
                 const Accessor *pos_acc = &accs[pos_idx];
                 if (pos_acc->count == 0 || pos_acc->count > 2000000) continue;
+
+                /* Ensure backing buffer actually exists before allocating vertices */
+                if (!accessor_elem_ptr(pos_acc, 0, views, view_count, bufs, buf_count)) continue;
 
                 prim->vertex_count = pos_acc->count;
                 prim->vertices = (GltfVertex *)calloc(prim->vertex_count, sizeof(GltfVertex));
@@ -510,23 +844,28 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
                 }
                 prim->has_normals = (nrm_idx >= 0 && (size_t)nrm_idx < acc_count);
                 prim->has_colors  = (col_idx >= 0 && (size_t)col_idx < acc_count);
+                prim->has_uvs     = (uv_idx >= 0 && (size_t)uv_idx < acc_count);
 
+                uint32_t *raw_inds = NULL;
+                size_t raw_cnt = 0;
                 if (ind_idx >= 0 && (size_t)ind_idx < acc_count) {
                     const Accessor *ind_acc = &accs[ind_idx];
-                    if (ind_acc->count > 0 && ind_acc->count <= 6000000) {
-                        prim->index_count = ind_acc->count;
-                        prim->indices = (uint32_t *)calloc(prim->index_count, sizeof(uint32_t));
-                        for (size_t ii = 0; ii < prim->index_count; ++ii) {
-                            read_accessor_index(ind_acc, ii, &prim->indices[ii], views, view_count, bufs, buf_count);
+                    if (ind_acc->count >= 3 && ind_acc->count <= 6000000 &&
+                        accessor_elem_ptr(ind_acc, 0, views, view_count, bufs, buf_count)) {
+                        raw_cnt = ind_acc->count;
+                        raw_inds = (uint32_t *)calloc(raw_cnt, sizeof(uint32_t));
+                        for (size_t ii = 0; ii < raw_cnt; ++ii) {
+                            read_accessor_index(ind_acc, ii, &raw_inds[ii], views, view_count, bufs, buf_count);
                         }
                     }
                 } else {
-                    prim->index_count = prim->vertex_count;
-                    prim->indices = (uint32_t *)calloc(prim->index_count, sizeof(uint32_t));
-                    for (size_t ii = 0; ii < prim->index_count; ++ii) {
-                        prim->indices[ii] = (uint32_t)ii;
-                    }
+                    raw_cnt = prim->vertex_count;
+                    raw_inds = (uint32_t *)calloc(raw_cnt, sizeof(uint32_t));
+                    for (size_t ii = 0; ii < raw_cnt; ++ii) raw_inds[ii] = (uint32_t)ii;
                 }
+
+                prim->indices = convert_indices_to_triangles(raw_inds, raw_cnt, pmode, &prim->index_count);
+                free(raw_inds);
 
                 if (!prim->has_normals && prim->indices && prim->index_count >= 3) {
                     compute_flat_normals(prim);
@@ -591,14 +930,13 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
                 for (size_t ci = 0; ci < node->child_count; ++ci) {
                     int child_idx = json_as_int(jch->as.array.items[ci], -1);
                     node->children[ci] = child_idx;
-                    if (child_idx >= 0 && (size_t)child_idx < out_scene->node_count) {
+                    if (child_idx >= 0 && (size_t)child_idx < out_scene->node_count && child_idx != (int)i) {
                         out_scene->nodes[child_idx].parent_index = (int)i;
                     }
                 }
             }
         }
     } else if (out_scene->mesh_count > 0) {
-        /* Synthesize root nodes if file omits nodes[] */
         out_scene->node_count = out_scene->mesh_count;
         out_scene->nodes = (GltfNode *)calloc(out_scene->node_count, sizeof(GltfNode));
         for (size_t i = 0; i < out_scene->node_count; ++i) {
@@ -610,10 +948,31 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
         }
     }
 
-    for (size_t i = 0; i < out_scene->node_count; ++i) {
-        if (out_scene->nodes[i].parent_index == -1) {
-            propagate_world_matrices(out_scene, (int)i, mat4_identity(), 0);
+    uint8_t *visited = out_scene->node_count ? (uint8_t *)calloc(out_scene->node_count, 1) : NULL;
+    if (visited) {
+        const JsonValue *jscenes = json_get(root, "scenes");
+        int def_scene = json_as_int(json_get(root, "scene"), 0);
+        if (jscenes && jscenes->type == JSON_ARRAY && def_scene >= 0 && (size_t)def_scene < jscenes->as.array.count) {
+            const JsonValue *snodes = json_get(jscenes->as.array.items[def_scene], "nodes");
+            if (snodes && snodes->type == JSON_ARRAY) {
+                for (size_t i = 0; i < snodes->as.array.count; ++i) {
+                    int nidx = json_as_int(snodes->as.array.items[i], -1);
+                    propagate_world_matrices(out_scene, nidx, mat4_identity(), visited, 0);
+                }
+            }
         }
+        /* Also traverse any remaining unvisited root or cyclic nodes */
+        for (size_t i = 0; i < out_scene->node_count; ++i) {
+            if (out_scene->nodes[i].parent_index == -1 && !visited[i]) {
+                propagate_world_matrices(out_scene, (int)i, mat4_identity(), visited, 0);
+            }
+        }
+        for (size_t i = 0; i < out_scene->node_count; ++i) {
+            if (!visited[i]) {
+                propagate_world_matrices(out_scene, (int)i, mat4_identity(), visited, 0);
+            }
+        }
+        free(visited);
     }
 
     compute_bounds(out_scene);
@@ -626,8 +985,17 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
     free(file_bytes);
 
     if (out_scene->total_vertices == 0) {
+        char missing_msg[384];
+        if (out_scene->missing_buffer_count > 0) {
+            snprintf(missing_msg, sizeof(missing_msg),
+                     "Missing external buffer (%s). Upload the .gltf together with its .bin and texture files, or use a self-contained .glb file.",
+                     out_scene->missing_buffers);
+        } else {
+            snprintf(missing_msg, sizeof(missing_msg),
+                     "glTF file contained no renderable triangle mesh vertices.");
+        }
         gltf_free(out_scene);
-        set_err(err_buf, err_cap, "glTF file contained no renderable mesh vertices");
+        set_err(err_buf, err_cap, missing_msg);
         return -1;
     }
     return 0;
@@ -635,6 +1003,10 @@ int gltf_load_file(const char *path, GltfScene *out_scene, char *err_buf, size_t
 
 void gltf_free(GltfScene *scene) {
     if (!scene) return;
+    for (size_t ti = 0; ti < scene->texture_count; ++ti) {
+        free(scene->textures[ti].rgba);
+    }
+    free(scene->textures);
     free(scene->materials);
     for (size_t mi = 0; mi < scene->mesh_count; ++mi) {
         for (size_t pi = 0; pi < scene->meshes[mi].primitive_count; ++pi) {
@@ -658,6 +1030,7 @@ void gltf_dump_info(const GltfScene *scene) {
     printf("Nodes:      %zu\n", scene->node_count);
     printf("Meshes:     %zu (%zu primitives)\n", scene->mesh_count, scene->total_primitives);
     printf("Materials:  %zu\n", scene->material_count);
+    printf("Textures:   %zu\n", scene->texture_count);
     printf("Geometry:   %zu vertices, %zu triangles\n", scene->total_vertices, scene->total_triangles);
     printf("Bounds:     center (%.2f, %.2f, %.2f), radius %.2f\n",
            scene->center.x, scene->center.y, scene->center.z, scene->radius);

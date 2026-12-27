@@ -108,7 +108,23 @@ static void on_key(GLFWwindow *win, int key, int scancode, int action, int mods)
             app->auto_rotate = !app->auto_rotate;
             break;
         case GLFW_KEY_R:
-            camera_fit_bounds(&app->camera, app->scene.center, app->scene.radius);
+            if (mods & GLFW_MOD_SHIFT) {
+                app->renderer.transform = model_transform_identity();
+            } else {
+                camera_fit_bounds(&app->camera, app->scene.center, app->scene.radius);
+            }
+            break;
+        case GLFW_KEY_0:
+            app->renderer.gizmo_mode = GIZMO_NONE;
+            break;
+        case GLFW_KEY_1:
+            app->renderer.gizmo_mode = GIZMO_MOVE;
+            break;
+        case GLFW_KEY_2:
+            app->renderer.gizmo_mode = GIZMO_ROTATE;
+            break;
+        case GLFW_KEY_3:
+            app->renderer.gizmo_mode = GIZMO_SCALE;
             break;
         default:
             break;

@@ -4,6 +4,7 @@
 #include "camera.h"
 #include "gl_loader.h"
 #include "gltf.h"
+#include "math3d.h"
 
 typedef struct {
     GLuint vao;
@@ -12,7 +13,6 @@ typedef struct {
     GLsizei index_count;
     int material_index;
     Mat4 world_matrix;
-    Mat4 normal_matrix;
 } GlDrawMesh;
 
 typedef struct {
@@ -22,14 +22,24 @@ typedef struct {
     GLuint grid_vbo;
     GLsizei grid_vertex_count;
 
+    GLuint gizmo_vao;
+    GLuint gizmo_vbo;
+
     GlDrawMesh *meshes;
     size_t mesh_count;
+    GLuint *textures;
+    size_t texture_count;
     GltfMaterial *materials;
     size_t material_count;
+    Vec3 scene_center;
+    float scene_radius;
 
     int wireframe;
     int show_normals;
     int show_grid;
+    ModelTransform transform;
+    GizmoMode gizmo_mode;
+    GizmoAxis active_axis;
 } GlRenderer;
 
 int  renderer_gl_init(GlRenderer *r);
