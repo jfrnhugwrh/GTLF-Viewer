@@ -60,9 +60,12 @@ static int test_model(const char *path, int expect_textures) {
 }
 
 static int test_missing_bin_gltf(void) {
-    const char *tmp = "/tmp/test_incomplete_scene.gltf";
+    const char *tmp = "test_incomplete_scene.gltf";
     FILE *fp = fopen(tmp, "wb");
-    if (!fp) return 1;
+    if (!fp) {
+        fprintf(stderr, "FAIL: cannot create temp file '%s'\n", tmp);
+        return 1;
+    }
     /* Include UTF-8 BOM to prove BOM stripping works too! */
     const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
     fwrite(bom, 1, 3, fp);
