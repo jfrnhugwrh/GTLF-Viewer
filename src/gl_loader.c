@@ -7,6 +7,7 @@ PFNGLCLEARPROC                   glClear = NULL;
 PFNGLVIEWPORTPROC                glViewport = NULL;
 PFNGLENABLEPROC                  glEnable = NULL;
 PFNGLDISABLEPROC                 glDisable = NULL;
+PFNGLBLENDFUNCPROC               glBlendFunc = NULL;
 PFNGLCULLFACEPROC                glCullFace = NULL;
 PFNGLPOLYGONMODEPROC             glPolygonMode = NULL;
 PFNGLLINEWIDTHPROC               glLineWidth = NULL;
@@ -67,6 +68,7 @@ int gl_loader_init(GLProcLoader loader) {
     LOAD_GL(PFNGLVIEWPORTPROC,                glViewport);
     LOAD_GL(PFNGLENABLEPROC,                  glEnable);
     LOAD_GL(PFNGLDISABLEPROC,                 glDisable);
+    LOAD_GL(PFNGLBLENDFUNCPROC,               glBlendFunc);
     LOAD_GL(PFNGLCULLFACEPROC,                glCullFace);
     LOAD_GL(PFNGLPOLYGONMODEPROC,             glPolygonMode);
     LOAD_GL(PFNGLLINEWIDTHPROC,               glLineWidth);

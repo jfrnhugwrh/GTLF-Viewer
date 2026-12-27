@@ -201,102 +201,241 @@ static void clear_uploaded_scene(GlRenderer *r) {
     r->material_count = 0;
 }
 
-static void push_line(float **buf, size_t *cnt, size_t *cap, Vec3 a, Vec3 b, float r, float g, float bl) {
-    if (*cnt + 2 > *cap) {
-        *cap = *cap ? *cap * 2 : 512;
-        *buf = (float *)realloc(*buf, (*cap) * 6 * sizeof(float));
+typedef struct {
+    float *data; /* x, y, z, r, g, b */
+    size_t count;
+    size_t cap;
+} GizmoBuf;
+
+static void gb_push_vert(GizmoBuf *b, Vec3 p, float r, float g, float bl) {
+    if (b->count + 1 > b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 4096;
+        b->data = (float *)realloc(b->data, b->cap * 6 * sizeof(float));
     }
-    float *p = (*buf) + (*cnt) * 6;
-    p[0] = a.x; p[1] = a.y; p[2] = a.z; p[3] = r; p[4] = g; p[5] = bl;
-    p[6] = b.x; p[7] = b.y; p[8] = b.z; p[9] = r; p[10] = g; p[11] = bl;
-    *cnt += 2;
+    float *o = b->data + b->count * 6;
+    o[0] = p.x; o[1] = p.y; o[2] = p.z;
+    o[3] = r;   o[4] = g;   o[5] = bl;
+    b->count++;
 }
 
-static void draw_gizmo_gl(const GlRenderer *r, Mat4 vp) {
-    if (r->gizmo_mode == GIZMO_NONE) return;
-    Vec3 origin = vec3_add(r->scene_center, r->transform.position);
-    float s = r->scene_radius * 0.92f;
-    if (s < 0.4f) s = 0.4f;
+static void gb_tri_shaded(GizmoBuf *b, Vec3 v0, Vec3 v1, Vec3 v2, float cr, float cg, float cb) {
+    Vec3 e1 = vec3_sub(v1, v0);
+    Vec3 e2 = vec3_sub(v2, v0);
+    Vec3 n = vec3_cross(e1, e2);
+    float len = vec3_len(n);
+    float shade = 1.0f;
+    if (len > 1e-7f) {
+        n = vec3_scale(n, 1.0f / len);
+        Vec3 light = vec3_normalize(vec3_make(0.55f, 0.80f, 0.45f));
+        float d = fabsf(vec3_dot(n, light));
+        shade = 0.72f + 0.36f * d;
+    }
+    float r = clampf(cr * shade, 0.0f, 1.0f);
+    float g = clampf(cg * shade, 0.0f, 1.0f);
+    float bl = clampf(cb * shade, 0.0f, 1.0f);
+    gb_push_vert(b, v0, r, g, bl);
+    gb_push_vert(b, v1, r, g, bl);
+    gb_push_vert(b, v2, r, g, bl);
+}
 
-    float *verts = NULL;
-    size_t vcnt = 0, vcap = 0;
+static void gb_quad_shaded(GizmoBuf *b, Vec3 v0, Vec3 v1, Vec3 v2, Vec3 v3, float cr, float cg, float cb) {
+    gb_tri_shaded(b, v0, v1, v2, cr, cg, cb);
+    gb_tri_shaded(b, v0, v2, v3, cr, cg, cb);
+}
 
-    const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    const float cols[3][3] = {
-        {0.96f, 0.25f, 0.37f},
-        {0.20f, 0.83f, 0.60f},
-        {0.23f, 0.51f, 0.96f}
-    };
+static void gb_cylinder(GizmoBuf *b, Vec3 a, Vec3 c, Vec3 u, Vec3 v, float rad, int segs,
+                        float cr, float cg, float cb) {
+    for (int i = 0; i < segs; ++i) {
+        float t0 = (float)i / (float)segs * 2.0f * (float)M_PI;
+        float t1 = (float)(i + 1) / (float)segs * 2.0f * (float)M_PI;
+        Vec3 d0 = vec3_add(vec3_scale(u, cosf(t0) * rad), vec3_scale(v, sinf(t0) * rad));
+        Vec3 d1 = vec3_add(vec3_scale(u, cosf(t1) * rad), vec3_scale(v, sinf(t1) * rad));
+        gb_quad_shaded(b, vec3_add(a, d0), vec3_add(c, d0), vec3_add(c, d1), vec3_add(a, d1), cr, cg, cb);
+    }
+}
 
-    if (r->gizmo_mode == GIZMO_MOVE || r->gizmo_mode == GIZMO_SCALE) {
-        for (int a = 0; a < 3; ++a) {
-            int hi = ((int)r->active_axis == a + 1);
-            float cr = hi ? 0.98f : cols[a][0];
-            float cg = hi ? 0.80f : cols[a][1];
-            float cb = hi ? 0.08f : cols[a][2];
-            Vec3 tip = vec3_add(origin, vec3_scale(axes[a], s));
-            push_line(&verts, &vcnt, &vcap, origin, tip, cr, cg, cb);
+static void gb_cone(GizmoBuf *b, Vec3 base_center, Vec3 tip, Vec3 u, Vec3 v, float rad, int segs,
+                    float cr, float cg, float cb) {
+    for (int i = 0; i < segs; ++i) {
+        float t0 = (float)i / (float)segs * 2.0f * (float)M_PI;
+        float t1 = (float)(i + 1) / (float)segs * 2.0f * (float)M_PI;
+        Vec3 p0 = vec3_add(base_center, vec3_add(vec3_scale(u, cosf(t0) * rad), vec3_scale(v, sinf(t0) * rad)));
+        Vec3 p1 = vec3_add(base_center, vec3_add(vec3_scale(u, cosf(t1) * rad), vec3_scale(v, sinf(t1) * rad)));
+        gb_tri_shaded(b, p0, tip, p1, cr, cg, cb);
+        gb_tri_shaded(b, base_center, p1, p0, cr * 0.85f, cg * 0.85f, cb * 0.85f);
+    }
+}
 
-            Vec3 p1 = (a == 0) ? vec3_make(0, 1, 0) : vec3_make(1, 0, 0);
-            Vec3 p2 = (a == 2) ? vec3_make(0, 1, 0) : vec3_make(0, 0, 1);
-            float h = s * 0.09f;
-            if (r->gizmo_mode == GIZMO_MOVE) {
-                Vec3 base = vec3_add(origin, vec3_scale(axes[a], s * 0.82f));
-                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p1, h)), cr, cg, cb);
-                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p1, -h)), cr, cg, cb);
-                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p2, h)), cr, cg, cb);
-                push_line(&verts, &vcnt, &vcap, tip, vec3_add(base, vec3_scale(p2, -h)), cr, cg, cb);
-            } else {
-                float e = s * 0.07f;
-                for (int sx = -1; sx <= 1; sx += 2) {
-                    for (int sy = -1; sy <= 1; sy += 2) {
-                        Vec3 off1 = vec3_add(vec3_scale(p1, sx * e), vec3_scale(p2, sy * e));
-                        push_line(&verts, &vcnt, &vcap,
-                                  vec3_add(tip, vec3_add(off1, vec3_scale(axes[a], -e))),
-                                  vec3_add(tip, vec3_add(off1, vec3_scale(axes[a], e))),
-                                  cr, cg, cb);
-                    }
-                }
-            }
-        }
-    } else if (r->gizmo_mode == GIZMO_ROTATE) {
-        const int segs = 64;
-        float rr = s * 0.88f;
-        for (int a = 0; a < 3; ++a) {
-            int hi = ((int)r->active_axis == a + 1);
-            float cr = hi ? 0.98f : cols[a][0];
-            float cg = hi ? 0.80f : cols[a][1];
-            float cb = hi ? 0.08f : cols[a][2];
-            Vec3 u = (a == 0) ? vec3_make(0, 1, 0) : vec3_make(1, 0, 0);
-            Vec3 v = (a == 2) ? vec3_make(0, 1, 0) : vec3_make(0, 0, 1);
-            for (int i = 0; i < segs; ++i) {
-                float t0 = (float)i / (float)segs * 2.0f * (float)M_PI;
-                float t1 = (float)(i + 1) / (float)segs * 2.0f * (float)M_PI;
-                Vec3 p0 = vec3_add(origin, vec3_add(vec3_scale(u, cosf(t0) * rr), vec3_scale(v, sinf(t0) * rr)));
-                Vec3 p1 = vec3_add(origin, vec3_add(vec3_scale(u, cosf(t1) * rr), vec3_scale(v, sinf(t1) * rr)));
-                push_line(&verts, &vcnt, &vcap, p0, p1, cr, cg, cb);
-            }
+static void gb_box(GizmoBuf *b, Vec3 center, float hs, float cr, float cg, float cb) {
+    Vec3 c000 = vec3_add(center, vec3_make(-hs, -hs, -hs));
+    Vec3 c100 = vec3_add(center, vec3_make( hs, -hs, -hs));
+    Vec3 c110 = vec3_add(center, vec3_make( hs,  hs, -hs));
+    Vec3 c010 = vec3_add(center, vec3_make(-hs,  hs, -hs));
+    Vec3 c001 = vec3_add(center, vec3_make(-hs, -hs,  hs));
+    Vec3 c101 = vec3_add(center, vec3_make( hs, -hs,  hs));
+    Vec3 c111 = vec3_add(center, vec3_make( hs,  hs,  hs));
+    Vec3 c011 = vec3_add(center, vec3_make(-hs,  hs,  hs));
+
+    gb_quad_shaded(b, c001, c101, c111, c011, cr, cg, cb); /* +Z */
+    gb_quad_shaded(b, c100, c000, c010, c110, cr, cg, cb); /* -Z */
+    gb_quad_shaded(b, c101, c100, c110, c111, cr, cg, cb); /* +X */
+    gb_quad_shaded(b, c000, c001, c011, c010, cr, cg, cb); /* -X */
+    gb_quad_shaded(b, c011, c111, c110, c010, cr, cg, cb); /* +Y */
+    gb_quad_shaded(b, c000, c100, c101, c001, cr, cg, cb); /* -Y */
+}
+
+static void gb_torus(GizmoBuf *b, Vec3 center, Vec3 axis, Vec3 u, Vec3 v,
+                     float major_r, float minor_r, int maj_segs, int min_segs,
+                     float cr, float cg, float cb) {
+    for (int i = 0; i < maj_segs; ++i) {
+        float a0 = (float)i / (float)maj_segs * 2.0f * (float)M_PI;
+        float a1 = (float)(i + 1) / (float)maj_segs * 2.0f * (float)M_PI;
+        Vec3 rdir0 = vec3_add(vec3_scale(u, cosf(a0)), vec3_scale(v, sinf(a0)));
+        Vec3 rdir1 = vec3_add(vec3_scale(u, cosf(a1)), vec3_scale(v, sinf(a1)));
+        Vec3 rc0 = vec3_add(center, vec3_scale(rdir0, major_r));
+        Vec3 rc1 = vec3_add(center, vec3_scale(rdir1, major_r));
+        for (int j = 0; j < min_segs; ++j) {
+            float b0 = (float)j / (float)min_segs * 2.0f * (float)M_PI;
+            float b1 = (float)(j + 1) / (float)min_segs * 2.0f * (float)M_PI;
+            Vec3 o00 = vec3_add(vec3_scale(rdir0, cosf(b0) * minor_r), vec3_scale(axis, sinf(b0) * minor_r));
+            Vec3 o01 = vec3_add(vec3_scale(rdir0, cosf(b1) * minor_r), vec3_scale(axis, sinf(b1) * minor_r));
+            Vec3 o10 = vec3_add(vec3_scale(rdir1, cosf(b0) * minor_r), vec3_scale(axis, sinf(b0) * minor_r));
+            Vec3 o11 = vec3_add(vec3_scale(rdir1, cosf(b1) * minor_r), vec3_scale(axis, sinf(b1) * minor_r));
+            gb_quad_shaded(b, vec3_add(rc0, o00), vec3_add(rc1, o10),
+                              vec3_add(rc1, o11), vec3_add(rc0, o01), cr, cg, cb);
         }
     }
+}
 
-    if (vcnt > 0) {
+float renderer_gl_gizmo_size(const OrbitCamera *cam) {
+    float dist = cam ? cam->distance : 4.0f;
+    return clampf(dist * 0.22f, 0.15f, 50.0f);
+}
+
+Vec3 renderer_gl_gizmo_origin(const GlRenderer *r) {
+    return vec3_add(r->scene_center, r->transform.position);
+}
+
+static void draw_gizmo_gl(const GlRenderer *r, const OrbitCamera *cam, Mat4 vp) {
+    if (r->gizmo_mode == GIZMO_NONE) return;
+    Vec3 origin = renderer_gl_gizmo_origin(r);
+    float s = renderer_gl_gizmo_size(cam);
+
+    GizmoBuf gb;
+    memset(&gb, 0, sizeof(gb));
+
+    const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const Vec3 us[3]   = {{0, 1, 0}, {1, 0, 0}, {1, 0, 0}};
+    const Vec3 vs[3]   = {{0, 0, 1}, {0, 0, 1}, {0, 1, 0}};
+    const float cols[3][3] = {
+        {0.96f, 0.26f, 0.36f}, /* X: red */
+        {0.20f, 0.84f, 0.58f}, /* Y: green */
+        {0.24f, 0.54f, 0.98f}  /* Z: blue */
+    };
+
+    if (r->gizmo_mode == GIZMO_MOVE) {
+        for (int a = 0; a < 3; ++a) {
+            int hi = ((int)r->active_axis == a + 1);
+            float cr = hi ? 0.99f : cols[a][0];
+            float cg = hi ? 0.84f : cols[a][1];
+            float cb = hi ? 0.12f : cols[a][2];
+            Vec3 shaft_a = vec3_add(origin, vec3_scale(axes[a], s * 0.08f));
+            Vec3 shaft_b = vec3_add(origin, vec3_scale(axes[a], s * 0.78f));
+            Vec3 cone_b  = vec3_add(origin, vec3_scale(axes[a], s * 0.76f));
+            Vec3 tip     = vec3_add(origin, vec3_scale(axes[a], s * 1.02f));
+            gb_cylinder(&gb, shaft_a, shaft_b, us[a], vs[a], s * 0.022f, 12, cr, cg, cb);
+            gb_cone(&gb, cone_b, tip, us[a], vs[a], s * 0.072f, 12, cr, cg, cb);
+        }
+        gb_box(&gb, origin, s * 0.055f, 0.92f, 0.94f, 0.97f);
+    } else if (r->gizmo_mode == GIZMO_ROTATE) {
+        float major_r = s * 0.88f;
+        float minor_r = s * 0.024f;
+        for (int a = 0; a < 3; ++a) {
+            int hi = ((int)r->active_axis == a + 1);
+            float cr = hi ? 0.99f : cols[a][0];
+            float cg = hi ? 0.84f : cols[a][1];
+            float cb = hi ? 0.12f : cols[a][2];
+            gb_torus(&gb, origin, axes[a], us[a], vs[a], major_r, minor_r, 48, 8, cr, cg, cb);
+        }
+        gb_box(&gb, origin, s * 0.038f, 0.92f, 0.94f, 0.97f);
+    } else if (r->gizmo_mode == GIZMO_SCALE) {
+        for (int a = 0; a < 3; ++a) {
+            int hi = ((int)r->active_axis == a + 1);
+            float cr = hi ? 0.99f : cols[a][0];
+            float cg = hi ? 0.84f : cols[a][1];
+            float cb = hi ? 0.12f : cols[a][2];
+            Vec3 shaft_a = vec3_add(origin, vec3_scale(axes[a], s * 0.08f));
+            Vec3 shaft_b = vec3_add(origin, vec3_scale(axes[a], s * 0.84f));
+            Vec3 box_c   = vec3_add(origin, vec3_scale(axes[a], s * 0.90f));
+            gb_cylinder(&gb, shaft_a, shaft_b, us[a], vs[a], s * 0.022f, 12, cr, cg, cb);
+            gb_box(&gb, box_c, s * 0.068f, cr, cg, cb);
+        }
+        int hi_all = (r->active_axis == GIZMO_AXIS_ALL);
+        if (hi_all) gb_box(&gb, origin, s * 0.085f, 0.99f, 0.84f, 0.12f);
+        else        gb_box(&gb, origin, s * 0.082f, 0.92f, 0.94f, 0.97f);
+    }
+
+    if (gb.count > 0) {
         glDisable(GL_DEPTH_TEST);
-        glLineWidth(2.5f);
+        glDisable(GL_CULL_FACE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         glUseProgram(r->line_program);
         glUniformMatrix4fv(glGetUniformLocation(r->line_program, "uViewProj"), 1, GL_FALSE, vp.m);
         glBindVertexArray(r->gizmo_vao);
         glBindBuffer(GL_ARRAY_BUFFER, r->gizmo_vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(vcnt * 6 * sizeof(float)), verts, GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gb.count * 6 * sizeof(float)), gb.data, GL_STATIC_DRAW);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
         glEnableVertexAttribArray(1);
-        glDrawArrays(GL_LINES, 0, (GLsizei)vcnt);
+        glDrawArrays(GL_TRIANGLES, 0, (GLsizei)gb.count);
         glBindVertexArray(0);
-        glLineWidth(1.0f);
         glEnable(GL_DEPTH_TEST);
     }
-    free(verts);
+    free(gb.data);
+}
+
+static void rebuild_grid(GlRenderer *r, Vec3 center, float radius, float min_y) {
+    const int half = 6;
+    float step = radius * 0.45f;
+    if (step < 0.2f) step = 0.2f;
+    float extent = (float)half * step;
+
+    const int line_count = (half * 2 + 1) * 2;
+    const int vert_count = line_count * 2;
+    float *gv = (float *)malloc((size_t)vert_count * 6 * sizeof(float));
+    if (!gv) return;
+
+    int idx = 0;
+    for (int i = -half; i <= half; ++i) {
+        float off = (float)i * step;
+        float c = (i == 0) ? 0.28f : 0.14f;
+        float r_col = (i == 0) ? 0.56f : c;
+        float b_col = (i == 0) ? 0.68f : c;
+
+        /* Line parallel to Z (varies X) */
+        gv[idx++] = center.x + off;    gv[idx++] = min_y; gv[idx++] = center.z - extent;
+        gv[idx++] = c; gv[idx++] = c; gv[idx++] = b_col;
+        gv[idx++] = center.x + off;    gv[idx++] = min_y; gv[idx++] = center.z + extent;
+        gv[idx++] = c; gv[idx++] = c; gv[idx++] = b_col;
+
+        /* Line parallel to X (varies Z) */
+        gv[idx++] = center.x - extent; gv[idx++] = min_y; gv[idx++] = center.z + off;
+        gv[idx++] = r_col; gv[idx++] = c; gv[idx++] = c;
+        gv[idx++] = center.x + extent; gv[idx++] = min_y; gv[idx++] = center.z + off;
+        gv[idx++] = r_col; gv[idx++] = c; gv[idx++] = c;
+    }
+
+    glBindVertexArray(r->grid_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r->grid_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)vert_count * 6 * sizeof(float)), gv, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
+    free(gv);
+    r->grid_vertex_count = vert_count;
 }
 
 int renderer_gl_init(GlRenderer *r) {
@@ -313,38 +452,9 @@ int renderer_gl_init(GlRenderer *r) {
     glGenVertexArrays(1, &r->gizmo_vao);
     glGenBuffers(1, &r->gizmo_vbo);
 
-    const int half = 10;
-    const int line_count = (half * 2 + 1) * 2;
-    const int vert_count = line_count * 2;
-    float *gv = (float *)malloc((size_t)vert_count * 6 * sizeof(float));
-    if (!gv) return -1;
-    int idx = 0;
-    for (int i = -half; i <= half; ++i) {
-        float c = (i == 0) ? 0.35f : 0.16f;
-        float r_col = (i == 0) ? 0.55f : c;
-        float b_col = (i == 0) ? 0.65f : c;
-        gv[idx++] = (float)i; gv[idx++] = 0.0f; gv[idx++] = -(float)half;
-        gv[idx++] = c; gv[idx++] = c; gv[idx++] = b_col;
-        gv[idx++] = (float)i; gv[idx++] = 0.0f; gv[idx++] =  (float)half;
-        gv[idx++] = c; gv[idx++] = c; gv[idx++] = b_col;
-        gv[idx++] = -(float)half; gv[idx++] = 0.0f; gv[idx++] = (float)i;
-        gv[idx++] = r_col; gv[idx++] = c; gv[idx++] = c;
-        gv[idx++] =  (float)half; gv[idx++] = 0.0f; gv[idx++] = (float)i;
-        gv[idx++] = r_col; gv[idx++] = c; gv[idx++] = c;
-    }
-
     glGenVertexArrays(1, &r->grid_vao);
     glGenBuffers(1, &r->grid_vbo);
-    glBindVertexArray(r->grid_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, r->grid_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)vert_count * 6 * sizeof(float)), gv, GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
-    glEnableVertexAttribArray(1);
-    glBindVertexArray(0);
-    free(gv);
-    r->grid_vertex_count = vert_count;
+    rebuild_grid(r, vec3_make(0.0f, 0.0f, 0.0f), 2.0f, 0.0f);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_MULTISAMPLE);
@@ -356,8 +466,10 @@ int renderer_gl_upload_scene(GlRenderer *r, const GltfScene *scene) {
     if (!scene || scene->total_primitives == 0) return -1;
 
     r->scene_center = scene->center;
+    r->scene_bounds_min = scene->bounds_min;
     r->scene_radius = scene->radius;
     r->transform = model_transform_identity();
+    rebuild_grid(r, scene->center, scene->radius, scene->bounds_min.y);
 
     /* Upload embedded/external glTF textures to GPU */
     if (scene->texture_count > 0) {
@@ -541,7 +653,7 @@ void renderer_gl_draw(const GlRenderer *r, const OrbitCamera *cam, int width, in
     glBindVertexArray(0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
-    draw_gizmo_gl(r, vp);
+    draw_gizmo_gl(r, cam, vp);
 }
 
 void renderer_gl_destroy(GlRenderer *r) {

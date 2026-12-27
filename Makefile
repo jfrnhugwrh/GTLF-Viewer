@@ -22,6 +22,7 @@ CORE_SRCS := \
 
 GL_SRCS := \
 	src/gl_loader.c \
+	src/hud_gl.c \
 	src/renderer_gl.c \
 	src/main.c
 
@@ -70,7 +71,7 @@ $(BUILD_DIR)/test_gltf: $(CORE_SRCS) src/software_renderer.c $(TEST_SRCS) $(STBI
 test: samples $(BUILD_DIR)/test_gltf
 	./$(BUILD_DIR)/test_gltf
 
-check: $(CORE_SRCS) src/gl_loader.c src/renderer_gl.c src/software_renderer.c src/preview_server.c src/gen_samples.c src/test_gltf.c
+check: $(CORE_SRCS) src/gl_loader.c src/hud_gl.c src/renderer_gl.c src/software_renderer.c src/preview_server.c src/gen_samples.c src/test_gltf.c
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -fsyntax-only $^
 
 run: native samples

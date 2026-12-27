@@ -56,6 +56,9 @@ typedef ptrdiff_t GLsizeiptr;
 #define GL_CLAMP_TO_EDGE          0x812F
 #define GL_MIRRORED_REPEAT        0x8370
 #define GL_UNPACK_ALIGNMENT       0x0CF5
+#define GL_BLEND                  0x0BE2
+#define GL_SRC_ALPHA              0x0302
+#define GL_ONE_MINUS_SRC_ALPHA    0x0303
 
 typedef void *(GLAPIENTRY *GLProcLoader)(const char *name);
 
@@ -64,6 +67,7 @@ typedef void   (GLAPIENTRY *PFNGLCLEARPROC)(GLbitfield);
 typedef void   (GLAPIENTRY *PFNGLVIEWPORTPROC)(GLint, GLint, GLsizei, GLsizei);
 typedef void   (GLAPIENTRY *PFNGLENABLEPROC)(GLenum);
 typedef void   (GLAPIENTRY *PFNGLDISABLEPROC)(GLenum);
+typedef void   (GLAPIENTRY *PFNGLBLENDFUNCPROC)(GLenum, GLenum);
 typedef void   (GLAPIENTRY *PFNGLCULLFACEPROC)(GLenum);
 typedef void   (GLAPIENTRY *PFNGLPOLYGONMODEPROC)(GLenum, GLenum);
 typedef void   (GLAPIENTRY *PFNGLLINEWIDTHPROC)(GLfloat);
@@ -112,6 +116,7 @@ extern PFNGLCLEARPROC                   glClear;
 extern PFNGLVIEWPORTPROC                glViewport;
 extern PFNGLENABLEPROC                  glEnable;
 extern PFNGLDISABLEPROC                 glDisable;
+extern PFNGLBLENDFUNCPROC               glBlendFunc;
 extern PFNGLCULLFACEPROC                glCullFace;
 extern PFNGLPOLYGONMODEPROC             glPolygonMode;
 extern PFNGLLINEWIDTHPROC               glLineWidth;

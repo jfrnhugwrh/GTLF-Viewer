@@ -38,6 +38,7 @@ add_executable(gltf_viewer
     src/gltf.c
     src/camera.c
     src/gl_loader.c
+    src/hud_gl.c
     src/renderer_gl.c
 )
 

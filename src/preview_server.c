@@ -35,6 +35,8 @@ static const char *ALLOWED_SOURCES[] = {
     "src/renderer_gl.c",
     "src/gl_loader.h",
     "src/gl_loader.c",
+    "src/hud_gl.h",
+    "src/hud_gl.c",
     "src/gltf.h",
     "src/gltf.c",
     "src/json.h",
